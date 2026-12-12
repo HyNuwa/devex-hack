@@ -5,6 +5,7 @@ import {
 } from "@meshsdk/core";
 import { GrantContract, monthlyUnlocks, protocolFee, readTranche, trancheAmount } from "../src/contract.js";
 import { launchSettings, settingsRefFor, type SettingsDeployment } from "../src/settings.js";
+import { devnetPool, devnetRewardAccount } from "./devnet-stake.js";
 
 declare const __GRANT_CONFIG__: {
   devnet: boolean; faucet: boolean; pools: boolean; preprod: boolean;
@@ -165,8 +166,9 @@ async function show(utxo: UTxO) {
   text("reward-address", resolveRewardAddress(utxo.output.address));
   text("delegation", "Looking up delegation…");
   try {
-    const { account } = await contract().delegation(tranche.stakeKey);
-    text("delegation", account.poolId
+    const account = config.pools ? await devnetRewardAccount(tranche.stakeKey)
+      : (await contract().delegation(tranche.stakeKey)).account;
+    text("delegation", account?.poolId
       ? `Delegated to ${account.poolId} · ${ada(BigInt(account.rewards ?? "0"))} ADA withdrawable rewards`
       : "No pool delegation reported. The freelancer can delegate and claim rewards using their wallet.");
   } catch {
@@ -271,15 +273,8 @@ for (const action of ["approve", "withdraw"] as const) {
 button("delegate").onclick = () => void run("Preparing the freelancer’s delegation…", async () => {
   if (!wallet || !current) return;
   const stake = resolveRewardAddress(current.output.address);
-  const response = await fetch("/grant-ogmios/", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", method: "queryLedgerState/stakePools", params: {}, id: 1 }),
-  });
-  const { result } = await response.json();
-  const [pool] = Object.keys(result ?? {});
-  if (!pool) throw new Error("No devnet stake pool found.");
-  const active = await provider.fetchAccountInfo(stake).then((account) => account.active, () => false);
-  const part = active ? certificate.stakeDelegation({ stake, pool }) : certificate.stakeRegistrationAndDelegation({ stake, pool });
+  const [pool, account] = await Promise.all([devnetPool(), devnetRewardAccount(readTranche(current).stakeKey)]);
+  const part = account ? certificate.stakeDelegation({ stake, pool }) : certificate.stakeRegistrationAndDelegation({ stake, pool });
   const built = await new TxBuilder({ network, provider }).build([part], { payer: wallet });
   await confirm(built, walletAddress);
   await show(current);
