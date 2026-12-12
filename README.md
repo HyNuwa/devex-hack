@@ -32,23 +32,61 @@ its last day.
 
 Stop the local devnet with `just -f devnet/Justfile clean`, which clears its
 connection details. Copy [`off-chain/.env.example`](off-chain/.env.example)
-to `off-chain/.env.local` and provide a preprod Blockfrost project ID and a
-preprod fee address. The project ID stays in the local frontend server.
+to `off-chain/.env.local` and provide a preprod fee address. The CLI and
+frontend use Koios without an API key. To use an externally supplied Koios
+token, set `KOIOS_API_TOKEN` in `.env.local`; the frontend server keeps it out
+of the browser.
 
 The frontend expects a deployed contracts-library Settings instance. Its
 operator sets `CARDANO_NETWORK=preprod` and a funded test-only `MNEMONIC`
 in `.env.local`, then runs `just build-on-chain && just -f off-chain/Justfile settings-init`.
 This saves the public deployment parameters to `off-chain/settings.json`
 and prints the Settings script address, policy ID and grant script hash.
-An existing deployment can instead be supplied with `GRANT_SETTINGS_FILE`.
-Operators should publish a funded, spend-tested grant transaction alongside
-the addresses when recording a deployment.
+To use the deployment below instead of launching your own, save these public
+parameters to `off-chain/settings.json` (or set `GRANT_SETTINGS_FILE` to the
+absolute path of the file). You do not need the operator's mnemonic to use
+the frontend.
 
-| Preprod artifact | Deployment |
+```json
+{
+  "seedUtxo": {
+    "txHash": "e95d131707d8a9d98562088776990d1a8719215d4d70691677114f3f6783a477",
+    "outputIndex": 0
+  },
+  "authKeyHash": "edebc032e52ba19c3411120d25a189affa26e41b2a5dac51f009cfb6",
+  "applyDelay": 0
+}
+```
+
+### Verified preprod deployment
+
+| Artifact | Value |
 | --- | --- |
-| Settings address and NFT policy ID | Pending a funded preprod deployment |
-| Grant payment script hash and sample staked address | Pending a funded preprod deployment |
-| Grant token policy ID | Not applicable; grants do not mint a token |
+| Settings script address | [`addr_test1wprj98ulkhem5ct2hrn7rl5msrhms8u2ax57vv7qzmfhfucrq4gz2`](https://preprod.cexplorer.io/address/addr_test1wprj98ulkhem5ct2hrn7rl5msrhms8u2ax57vv7qzmfhfucrq4gz2) |
+| Settings NFT policy ID | [`47229f9fb5f3ba616ab8e7e1fe9b80efb81f8ae9a9e633c016d374f3`](https://preprod.cexplorer.io/policy/47229f9fb5f3ba616ab8e7e1fe9b80efb81f8ae9a9e633c016d374f3) |
+| Grant payment script hash | `b5664258460b7d697079fcfe04a97a90874e8de6848d7694139cc2ec` |
+| Sample staked grant address | [`addr_test1zz6kvsjcgc9h66ts0870up9f02ggwn5du6zg6a55zwwv9mp2urqlhgutwh56a8zty8xm6qks96hp9jr0qvm5y5r08muq5ufuaw`](https://preprod.cexplorer.io/address/addr_test1zz6kvsjcgc9h66ts0870up9f02ggwn5du6zg6a55zwwv9mp2urqlhgutwh56a8zty8xm6qks96hp9jr0qvm5y5r08muq5ufuaw) |
+
+Grant deposits hold ADA only, so there is no separate grant token policy ID.
+The sample address uses the test freelancer's stake key; new grants derive
+their own address from their freelancer's stake key.
+
+| Confirmed transaction | Preprod explorer |
+| --- | --- |
+| Launch Settings | [`d98f993f4a4690c0bbb744fe6b0803206141b34a12b000be447d9216bfafe34c`](https://preprod.cexplorer.io/tx/d98f993f4a4690c0bbb744fe6b0803206141b34a12b000be447d9216bfafe34c) |
+| Fund 5 and 7 ADA milestones | [`a0f7e4b7bf6fafbe9021c607932525bc3bb4e8b4be89d8eec442318abf642de7`](https://preprod.cexplorer.io/tx/a0f7e4b7bf6fafbe9021c607932525bc3bb4e8b4be89d8eec442318abf642de7) |
+| Pause | [Propose](https://preprod.cexplorer.io/tx/fce5995b3b602a3a2b19fd274055799f4e52f18d133a0f7034e558d5a1e2320e) · [Apply](https://preprod.cexplorer.io/tx/e4e527dca7620ec7a36db3c72d6029021a7232c10e48d496e2e646b9f3ecaab9) |
+| Unpause | [Propose](https://preprod.cexplorer.io/tx/4f2d9e9de4638220b05ac05f676c8bae8142eec047c1cab00d587cd5db9720e1) · [Apply](https://preprod.cexplorer.io/tx/c8d16077680c4a3344dfd6a7a0b5cbd28fe1e2809c31e1c45a456f83bc131248) |
+| Client approves 5 ADA milestone | [`bff8e4c7187dd887ae46761a7bad4503ea8bed401f1fd771dcee2ebdca0f23b1`](https://preprod.cexplorer.io/tx/bff8e4c7187dd887ae46761a7bad4503ea8bed401f1fd771dcee2ebdca0f23b1) |
+| Freelancer withdraws 5 ADA | [`76bf1de9705223c025fbf85d619275cae80ae43013fdedbb3bd37797b085a2a4`](https://preprod.cexplorer.io/tx/76bf1de9705223c025fbf85d619275cae80ae43013fdedbb3bd37797b085a2a4) |
+| Fund monthly tranches | [`ec9221db3746e289e9b6a8f931a6a55e877c6807895b36941b11ee85bf0e89c0`](https://preprod.cexplorer.io/tx/ec9221db3746e289e9b6a8f931a6a55e877c6807895b36941b11ee85bf0e89c0) |
+| Fund 3 ADA milestone in browser via CIP-30 test adapter | [`e2ab492848d1752f99f03db642c53d300281550cb46a78effd3268f3e7e0d6fb`](https://preprod.cexplorer.io/tx/e2ab492848d1752f99f03db642c53d300281550cb46a78effd3268f3e7e0d6fb) |
+
+The app rejected wrong-role and unapproved milestone actions before
+submission. The preprod evaluator rejected approval while paused; approval
+and withdrawal succeeded after unpausing. The monthly tranches were tested
+before their unlock dates (2026-12-19 and 2027-01-19, both at 00:00 UTC).
+The browser also showed the first monthly tranche with withdrawal disabled.
 
 Start the frontend with **`just frontend`**. Connect a funded CIP-30 wallet
 configured for preprod (CIP-30 uses the same network ID for all testnets).
