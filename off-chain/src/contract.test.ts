@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { deserializeAddress } from "@meshsdk/core";
 import {
-  getBundledValidators,
-  GiftCardContract,
+  GrantContract,
   hasBundledBlueprint,
+  monthlyUnlocks,
+  protocolFee,
   type SettingsRef,
 } from "./contract.js";
 import { settingsRefFor } from "./settings.js";
@@ -32,8 +34,8 @@ function settingsRef(outputIndex: number): SettingsRef {
   );
 }
 
-function offlineContract(settings: SettingsRef): GiftCardContract {
-  return new GiftCardContract({
+function offlineContract(settings: SettingsRef): GrantContract {
+  return new GrantContract({
     // Pure derivation does not touch these; cast for the offline test.
     provider: undefined as never,
     wallet: undefined as never,
@@ -42,32 +44,25 @@ function offlineContract(settings: SettingsRef): GiftCardContract {
   });
 }
 
-describe("GiftCard off-chain", () => {
-  it.runIf(bundled)("bundles both validators from the blueprint", () => {
-    const { giftCard, redeem } = getBundledValidators();
-    expect(giftCard.length).toBeGreaterThan(0);
-    expect(redeem.length).toBeGreaterThan(0);
+describe("Grant off-chain", () => {
+  it.runIf(bundled)("binds payment to Settings and stake to the freelancer", () => {
+    const stakeKey = "11".repeat(28);
+    const a = offlineContract(settingsRef(0));
+    const b = offlineContract(settingsRef(1));
+    const address = a.address(stakeKey);
+    expect(address.startsWith("addr_test")).toBe(true);
+    expect(deserializeAddress(address)).toMatchObject({ scriptHash: a.paymentScriptHash, stakeCredentialHash: stakeKey });
+    expect(b.address(stakeKey)).not.toBe(address);
   });
 
-  it.runIf(bundled)(
-    "derives a policy id and redeem address from the bundled blueprint",
-    () => {
-      const scripts = offlineContract(settingsRef(0)).getScripts("hello world", SEED_UTXO);
+  it("clamps the date in short months without drifting", () => {
+    expect(monthlyUnlocks("2028-01-31", 3).map((date) => new Date(date).toISOString().slice(0, 10)))
+      .toEqual(["2028-01-31", "2028-02-29", "2028-03-31"]);
+    expect(() => monthlyUnlocks("2028-02-30", 2)).toThrow();
+  });
 
-      // Policy id is a 28-byte blake2b-224 hash → 56 hex chars.
-      expect(scripts.policyId).toMatch(/^[0-9a-f]{56}$/);
-      // Preview/preprod script addresses are bech32 with the `addr_test` HRP.
-      expect(scripts.redeemAddress.startsWith("addr_test")).toBe(true);
-      // The asset unit is policy id + hex token name ("hello world").
-      expect(scripts.unit).toBe(scripts.policyId + "68656c6c6f20776f726c64");
-    },
-  );
-
-  it.runIf(bundled)("binds the redeem address to the Settings instance", () => {
-    const a = offlineContract(settingsRef(0)).getScripts("hello world", SEED_UTXO);
-    const b = offlineContract(settingsRef(1)).getScripts("hello world", SEED_UTXO);
-    // Same mint policy, different redeem script: the settings are a parameter.
-    expect(b.policyId).toBe(a.policyId);
-    expect(b.redeemAddress).not.toBe(a.redeemAddress);
+  it("charges the greater of one percent rounded up or 1 ADA", () => {
+    expect(protocolFee(1_000_000n)).toBe(1_000_000n);
+    expect(protocolFee(250_000_001n)).toBe(2_500_001n);
   });
 });

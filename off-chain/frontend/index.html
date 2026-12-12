@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Grantflow · Cardano milestone payments</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <header class="top"><strong><span class="mark">G</span> Grantflow</strong><span id="network" class="tag"></span></header>
+    <main>
+      <section class="hero">
+        <p class="eyebrow">CARDANO · FREELANCER GRANTS</p>
+        <h1>Fund once.<br><em>Pay as work lands.</em></h1>
+        <p>Put the whole budget on-chain up front. Release it by milestone or month, while the freelancer controls the stake and earns the rewards.</p>
+      </section>
+      <section class="card session">
+        <div><p class="eyebrow">01 / WALLET</p><h2>Connect to get started</h2><p id="wallet-info"></p></div>
+        <div class="actions">
+          <button id="setup">Start devnet demo</button>
+          <select id="wallets" aria-label="CIP-30 wallet"></select><button id="connect">Connect wallet</button>
+          <button id="client" class="quiet">Use client</button><button id="freelancer" class="quiet">Use freelancer</button>
+        </div>
+      </section>
+      <div id="notice" role="status" aria-live="polite" class="notice"></div>
+      <div class="grid">
+        <section class="card">
+          <p class="eyebrow">02 / FUND</p><h2>Create a grant</h2>
+          <form id="create">
+            <label>Freelancer base address<input id="beneficiary" required placeholder="addr_test1…" spellcheck="false"></label>
+            <label>Release schedule<select id="mode"><option value="milestone">Client-approved milestones</option><option value="monthly">Monthly vesting</option></select></label>
+            <label>Tranche amounts in ADA (comma-separated)<input id="amounts" value="30, 45, 25" required></label>
+            <label id="date-label" hidden>First unlock date (UTC)<input id="first-date" type="date"></label>
+            <p id="quote" class="hint"></p>
+            <button id="deposit">Fund grant</button>
+          </form>
+        </section>
+        <section class="card">
+          <p class="eyebrow">03 / RELEASE</p><h2>Open a tranche</h2>
+          <form id="open">
+            <label>Transaction output reference<input id="reference" required placeholder="Transaction hash#output index" spellcheck="false"></label>
+            <button id="lookup" class="quiet">Find tranche</button>
+          </form>
+          <div id="tranche" hidden>
+            <h3 id="tranche-state"></h3>
+            <div class="actions"><button id="approve">Approve milestone</button><button id="withdraw">Withdraw ADA</button></div>
+            <hr>
+            <p class="eyebrow">FREELANCER STAKE</p>
+            <p id="reward-address" class="mono"></p><p id="delegation" class="hint"></p>
+            <button id="delegate" class="quiet" hidden>Delegate to devnet pool</button>
+          </div>
+        </section>
+      </div>
+      <section class="card">
+        <p class="eyebrow">04 / SHARE</p><h2>Tranches created here</h2>
+        <div id="created"><p class="hint">Fund a grant to get shareable on-chain output references.</p></div>
+      </section>
+      <footer>Test networks only · Prototype, not audited · No refunds after funding</footer>
+    </main>
+    <script type="module" src="/bootstrap.js"></script>
+  </body>
+</html>
