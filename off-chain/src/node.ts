@@ -9,7 +9,6 @@ import {
   YaciProvider,
 } from "@meshsdk/core";
 
-import { GiftCardContract } from "./contract.js";
 import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 
 // Node-only helpers: reading configuration from the environment, persisting the
@@ -40,7 +39,7 @@ export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
   | { kind: "blockfrost"; url: string };
 
-export type GiftCardEnv = {
+export type WalletEnv = {
   network: Network;
   networkId: 0 | 1;
   provider: ProviderConfig;
@@ -48,7 +47,7 @@ export type GiftCardEnv = {
 };
 
 export type EnvResult =
-  | { ok: true; env: GiftCardEnv }
+  | { ok: true; env: WalletEnv }
   | { ok: false; missing: string[] };
 
 /**
@@ -58,12 +57,12 @@ export type EnvResult =
  * already set in `process.env`.
  *
  * Connecting to a local devnet (INDEXER_URL set): requires MNEMONIC.
- * Connecting to Demeter (INDEXER_URL absent): requires DEMETER_API_KEY and
+ * Connecting publicly (INDEXER_URL absent): requires a provider key and
  * MNEMONIC. CARDANO_NETWORK is optional (preview | preprod | mainnet;
  * default preview).
  */
 export function loadEnv(
-  envFiles = ["../.env", ".env.local", ".env"],
+  envFiles = [".env.local", "../.env", ".env"],
 ): EnvResult {
   for (const path of envFiles) {
     if (existsSync(path)) loadDotenv({ path, override: false });
@@ -83,11 +82,13 @@ export function loadEnv(
     const adminUrl = (process.env.YACI_ADMIN_URL ?? "").trim();
     provider = { kind: "yaci", url: indexerUrl, adminUrl: adminUrl || undefined };
   } else {
+    const projectId = (process.env.BLOCKFROST_PROJECT_ID ?? "").trim();
     const apiKey = (process.env.DEMETER_API_KEY ?? "").trim();
-    if (!apiKey) missing.push("DEMETER_API_KEY (or start a local devnet: INDEXER_URL)");
+    if (!projectId && !apiKey) missing.push("BLOCKFROST_PROJECT_ID or DEMETER_API_KEY (or start a local devnet)");
+    if (projectId && !projectId.startsWith(network)) missing.push("BLOCKFROST_PROJECT_ID matching CARDANO_NETWORK");
     provider = {
       kind: "blockfrost",
-      url: demeterUrl(network in NETWORK_IDS ? network : "preview", apiKey),
+      url: projectId || demeterUrl(network in NETWORK_IDS ? network : "preview", apiKey),
     };
   }
 
@@ -114,7 +115,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
       ? new YaciProvider(config.url, config.adminUrl)
       : new YaciProvider(config.url);
   }
-  // A URL (not a project id) selects Mesh's custom-endpoint mode.
+  // Mesh accepts either a Blockfrost project ID or a custom endpoint URL.
   return new BlockfrostProvider(config.url);
 }
 
@@ -126,7 +127,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
  * the latest block's time and slot.
  */
 export async function resolveNetwork(
-  env: GiftCardEnv,
+  env: Pick<WalletEnv, "provider" | "network">,
   provider: ChainProvider,
 ): Promise<NetworkInput> {
   if (env.provider.kind !== "yaci") return env.network;
@@ -180,7 +181,7 @@ export function saveDeployment(
  * Wire up a provider (Yaci devnet or Demeter, per the environment) and a
  * mnemonic-backed MeshWallet. The wallet is initialized and ready to use.
  */
-export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
+export async function createWalletFromEnv(env: WalletEnv): Promise<{
   wallet: MeshWallet;
   provider: ChainProvider;
 }> {
@@ -200,15 +201,12 @@ export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
 }
 
 /**
- * Wire up the provider, the wallet, the Settings instance in `deployment`, and
- * a GiftCardContract gated by it. Backend convenience; a frontend constructs
- * ProtocolSettings / GiftCardContract directly with its own wallet.
+ * Wire up a provider, wallet, and the Settings instance in deployment.
  */
-export async function createGiftCardContractFromEnv(options: {
-  env: GiftCardEnv;
+export async function connectSettings(options: {
+  env: WalletEnv;
   deployment: SettingsDeployment;
 }): Promise<{
-  contract: GiftCardContract;
   settings: ProtocolSettings;
   wallet: MeshWallet;
   provider: ChainProvider;
@@ -218,14 +216,7 @@ export async function createGiftCardContractFromEnv(options: {
   const network = await resolveNetwork(env, provider);
 
   const settings = new ProtocolSettings({ provider, wallet, network, deployment });
-  const contract = new GiftCardContract({
-    provider,
-    network,
-    wallet,
-    settings: settings.ref,
-  });
-
-  return { contract, settings, wallet, provider };
+  return { settings, wallet, provider };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

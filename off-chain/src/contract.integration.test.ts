@@ -1,18 +1,17 @@
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import { MeshWallet, YaciProvider } from "@meshsdk/core";
+import { deserializeAddress, MeshWallet, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { GiftCardContract, hasBundledBlueprint } from "./contract.js";
+import { GrantContract, hasBundledBlueprint, readTranche, trancheAmount } from "./contract.js";
 import { resolveNetwork, waitForTx, waitUntil } from "./node.js";
 import type { BuiltTx } from "@meshsdk/core";
 
 import { launchSettings, ProtocolSettings } from "./settings.js";
 
 // End-to-end integration test against a real local devnet (Yaci DevKit):
-// launch a Settings instance, lock a gift card, pause the protocol (redeeming
-// is then rejected), unpause it, and redeem. It is gated so it runs ONLY when a
+// launch Settings, fund a grant, approve and withdraw a milestone. It runs only when a
 // devnet is available and the on-chain blueprint has been built:
 //
 //   • INDEXER_URL — written to ../.env by `just -f devnet/Justfile dev`, or
@@ -37,7 +36,7 @@ const canRun = indexerUrl !== "" && hasBundledBlueprint();
 const requireDevnet = (process.env.CARDANO_INIT_REQUIRE_DEVNET ?? "").trim() !== "";
 
 if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
-  describe("GiftCard + Settings on a Yaci devnet", () => {
+  describe("Grants + Settings on a Yaci devnet", () => {
     it("must run under CARDANO_INIT_REQUIRE_DEVNET (devnet is live)", () => {
       throw new Error(
         "Devnet is live but no bundled blueprint — build the on-chain component first.",
@@ -71,8 +70,8 @@ async function poll<T>(
   throw new Error("timed out waiting for the devnet to reach the expected state");
 }
 
-(canRun ? describe : describe.skip)("GiftCard + Settings on a Yaci devnet", () => {
-  it("redeems only while the protocol is not paused", async () => {
+(canRun ? describe : describe.skip)("Grants + Settings on a Yaci devnet", () => {
+  it("funds milestones up front and lets the freelancer withdraw only an approved tranche", async () => {
     const provider = new YaciProvider(indexerUrl, adminUrl);
 
     // A fresh throwaway wallet — no seed phrase needed, the devnet faucet funds
@@ -87,11 +86,20 @@ async function poll<T>(
     });
     await wallet.init();
     const address = await wallet.getChangeAddress();
+    const recipient = new MeshWallet({
+      networkId: 0, fetcher: provider, submitter: provider,
+      key: { type: "mnemonic", words: MeshWallet.brew() as string[] },
+    });
+    await recipient.init();
+    const recipientAddress = await recipient.getChangeAddress();
 
     // Fund from the faucet: a small UTxO usable as collateral + large ones to
     // spend. NOTE: Yaci's topup amount is in ADA, not lovelace.
     await provider.addressTopup(address, "10"); // collateral
     await provider.addressTopup(address, "10000");
+    await provider.addressTopup(recipientAddress, "10");
+    await provider.addressTopup(recipientAddress, "100");
+    await poll(() => provider.fetchAddressUTxOs(recipientAddress), (utxos) => utxos.length >= 2);
     await provider.addressTopup(address, "10000");
     await poll(
       () => provider.fetchAddressUTxOs(address),
@@ -115,12 +123,8 @@ async function poll<T>(
     const settings = new ProtocolSettings({ ...settingsInput, deployment: launch.deployment });
     expect(await settings.read()).toEqual({ paused: false, pending: null });
 
-    const contract = new GiftCardContract({
-      provider,
-      network,
-      wallet,
-      settings: settings.ref,
-    });
+    const contract = new GrantContract({ provider, network, wallet, settings: settings.ref });
+    const freelancer = new GrantContract({ provider, network, wallet: recipient, settings: settings.ref });
 
     const setPaused = async (paused: boolean) => {
       const proposal = await settings.proposePaused(paused);
@@ -130,26 +134,29 @@ async function poll<T>(
       expect(await settings.read()).toEqual({ paused, pending: null });
     };
 
-    // Create: mint a unique token and lock 5 ADA at the redeem script address.
-    const create = await contract.createGiftCard("IntegrationGift", {
-      lovelace: 5_000_000n,
-    });
-    await create.sign();
-    await create.submit();
-    await waitForTx(provider, create.txHash);
-    const giftUtxo = await contract.getGiftCardUtxo(create.txHash);
-    expect(giftUtxo, "the create tx should produce a gift-card UTxO").toBeDefined();
+    const create = await contract.create(recipientAddress, [5_000_000n, 7_000_000n], address);
+    await waitForTx(provider, await signAndSubmit(create));
+    const stakeKey = deserializeAddress(recipientAddress).stakeCredentialHash;
+    const locked = (await provider.fetchUTxOs(create.txHash)).filter((utxo) => utxo.output.address === contract.address(stakeKey));
+    expect(locked.map(trancheAmount).sort()).toEqual([5_000_000n, 7_000_000n]);
+    const [first, other] = locked;
+    expect(readTranche(first).stakeKey).toBe(stakeKey);
+    await expect(freelancer.act(first, "withdraw")).rejects.toThrow("Client approval is required.");
+    await expect(freelancer.act(first, "approve")).rejects.toThrow("Connect the client wallet.");
 
-    // Paused: the redeem validator rejects the spend (script evaluation fails).
     await setPaused(true);
-    await expect(contract.redeemGiftCard(giftUtxo!)).rejects.toThrow();
-
-    // Unpaused: redeeming works again.
+    await expect(contract.act(first, "approve")).rejects.toThrow();
     await setPaused(false);
-    const redeem = await contract.redeemGiftCard(giftUtxo!);
-    await redeem.sign();
-    await redeem.submit();
-    await waitForTx(provider, redeem.txHash);
-    expect(redeem.txHash).toMatch(/^[0-9a-f]{64}$/);
+    const approve = await contract.act(first, "approve");
+    await waitForTx(provider, await signAndSubmit(approve));
+    const approved = (await provider.fetchUTxOs(approve.txHash)).find((utxo) => utxo.output.address === first.output.address)!;
+    expect(readTranche(approved).schedule.state).toBe("approved");
+    expect(trancheAmount(approved)).toBe(trancheAmount(first));
+    const withdraw = await freelancer.act(approved, "withdraw");
+    await waitForTx(provider, await signAndSubmit(withdraw), recipientAddress);
+    expect((await provider.fetchUTxOs(withdraw.txHash)).some((utxo) =>
+      utxo.output.address === recipientAddress && trancheAmount(utxo) === trancheAmount(first),
+    )).toBe(true);
+    expect(await freelancer.load(other.input)).toEqual(other);
   }, 600_000);
 });

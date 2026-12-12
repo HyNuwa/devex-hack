@@ -24,12 +24,13 @@ const clear = process.argv.includes("--clear");
 const SET = {
   INDEXER_URL: "http://localhost:8080/api/v1/",
   INDEXER_PORT: "8080",
+  OGMIOS_URL: "http://localhost:1337",
   YACI_ADMIN_URL: "http://localhost:10000",
 };
 
 // On clear: blank the contract keys; drop the Yaci-specific admin key entirely.
 const updates = clear
-  ? { INDEXER_URL: "", INDEXER_PORT: "" }
+  ? { INDEXER_URL: "", INDEXER_PORT: "", OGMIOS_URL: "" }
   : SET;
 const removeKeys = clear ? new Set(["YACI_ADMIN_URL"]) : new Set();
 
