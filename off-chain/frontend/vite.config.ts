@@ -11,21 +11,29 @@ config({ path: here("../../.env") });
 const indexer = process.env.INDEXER_URL?.trim();
 const admin = process.env.YACI_ADMIN_URL?.trim();
 const ogmios = process.env.OGMIOS_URL?.trim();
-const project = process.env.BLOCKFROST_PROJECT_ID?.trim();
+const koiosToken = process.env.KOIOS_API_TOKEN?.trim();
 const deployment = process.env.GRANT_SETTINGS_FILE || here("../settings.json");
 
-const proxy: Record<string, string | ProxyOptions> = {};
-function add(path: string, target: string, headers?: Record<string, string>) {
+const proxy: Record<string, ProxyOptions> = {};
+function add(path: string, target: string) {
   proxy[path] = {
-    target, changeOrigin: true, headers,
+    target, changeOrigin: true,
     rewrite: (url) => url.slice(path.length),
   };
 }
 if (indexer) add("/grant-indexer", indexer.replace(/\/$/, ""));
 if (indexer && admin) add("/grant-admin", admin);
 if (indexer && ogmios) add("/grant-ogmios", ogmios.replace(/^ws/, "http"));
-if (!indexer && project?.startsWith("preprod")) {
-  add("/grant-preprod", "https://cardano-preprod.blockfrost.io/api/v0", { project_id: project });
+if (!indexer) {
+  const path = "/grant-preprod";
+  add(path, "https://preprod.koios.rest/api/v1");
+  proxy[path].configure = (server) => {
+    server.on("proxyReq", (request) => {
+      // Mesh's base URL constructor sends a placeholder Authorization header.
+      if (koiosToken) request.setHeader("Authorization", `Bearer ${koiosToken}`);
+      else request.removeHeader("Authorization");
+    });
+  };
 }
 
 export default defineConfig({
@@ -36,7 +44,6 @@ export default defineConfig({
       devnet: Boolean(indexer),
       faucet: Boolean(indexer && admin),
       pools: Boolean(indexer && ogmios),
-      preprod: Boolean(!indexer && project?.startsWith("preprod")),
       feeAddress: process.env.GRANT_FEE_ADDRESS ?? "",
       deployment: !indexer && existsSync(deployment) ? JSON.parse(readFileSync(deployment, "utf8")) : null,
     }),

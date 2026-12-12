@@ -8,6 +8,7 @@ import {
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
+import { chainTime } from "./chain-time.js";
 
 export type SeedUtxo = { txHash: string; outputIndex: number };
 export type Blueprint = {
@@ -183,9 +184,8 @@ export class GrantContract {
     if (approve && tranche.schedule.state !== "pending") throw new Error("Only pending milestones can be approved.");
     if (!approve && tranche.schedule.state === "pending") throw new Error("Client approval is required.");
     const unlock = tranche.schedule.state === "timed" ? tranche.schedule.unlockAt : undefined;
-    if (unlock !== undefined) {
-      const block = await this.input.provider.get("blocks/latest");
-      if (Number(block.time) * 1000 < unlock) throw new Error("This tranche has not vested yet.");
+    if (unlock !== undefined && (await chainTime(this.input.provider)) < unlock) {
+      throw new Error("This tranche has not vested yet.");
     }
     const settings = await findSettingsUtxo(this.input.provider, this.input.settings);
     if (!settings) throw new Error("Settings output not found.");

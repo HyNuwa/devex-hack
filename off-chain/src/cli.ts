@@ -94,7 +94,7 @@ async function settingsInit(applyDelay: number): Promise<void> {
   const { wallet, provider } = await createWalletFromEnv(env);
 
   // On a local devnet, top the wallet up from the faucet so a fresh wallet has
-  // funds + collateral. Amount is in ADA. No-op (and not needed) on Blockfrost.
+  // funds + collateral. Amount is in ADA. No-op on public networks.
   const address = await wallet.getChangeAddress();
   if (await topupOnDevnet(provider, address, "10000")) {
     console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);

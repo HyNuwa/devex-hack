@@ -1,6 +1,6 @@
 import {
-  BlockfrostProvider, BrowserWallet, certificate, customNetwork, deserializeAddress,
-  MeshWallet, resolveRewardAddress, TxBuilder, YaciProvider,
+  BrowserWallet, certificate, customNetwork, deserializeAddress,
+  KoiosProvider, MeshWallet, resolveRewardAddress, TxBuilder, YaciProvider,
   type BuiltTx, type NetworkInput, type UTxO,
 } from "@meshsdk/core";
 import { GrantContract, monthlyUnlocks, protocolFee, readTranche, trancheAmount } from "../src/contract.js";
@@ -8,13 +8,13 @@ import { launchSettings, settingsRefFor, type SettingsDeployment } from "../src/
 import { devnetPool, devnetRewardAccount } from "./devnet-stake.js";
 
 declare const __GRANT_CONFIG__: {
-  devnet: boolean; faucet: boolean; pools: boolean; preprod: boolean;
+  devnet: boolean; faucet: boolean; pools: boolean;
   feeAddress: string; deployment: SettingsDeployment | null;
 };
 const config = __GRANT_CONFIG__;
 const provider = config.devnet
   ? new YaciProvider(location.origin + "/grant-indexer/", config.faucet ? location.origin + "/grant-admin" : undefined)
-  : new BlockfrostProvider(location.origin + "/grant-preprod", { enableCaching: false });
+  : new KoiosProvider(location.origin + "/grant-preprod");
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const field = (id: string) => $<HTMLInputElement>(id);
 const button = (id: string) => $<HTMLButtonElement>(id);
@@ -49,7 +49,7 @@ function controls() {
   button("setup").hidden = !config.devnet || !!demos;
   button("setup").disabled = busy || !config.faucet;
   button("connect").hidden = $("wallets").hidden = config.devnet;
-  button("connect").disabled = busy || !config.preprod;
+  button("connect").disabled = busy;
   for (const role of ["client", "freelancer"]) {
     button(role).hidden = !demos;
     button(role).disabled = busy;
@@ -290,7 +290,7 @@ if (!config.devnet) {
     option.textContent = installed.name;
     $("wallets").append(option);
   }
-  if (!config.preprod || !deployment || !feeAddress) notice("Configure the preprod provider, Settings deployment and fee address before funding.", true);
+  if (!deployment || !feeAddress) notice("Configure the preprod Settings deployment and fee address before funding.", true);
 } else if (!config.faucet) notice("Local faucet not configured. Start the devnet with its standard just recipe.", true);
 field("amounts").oninput = field("mode").onchange = quote;
 quote();

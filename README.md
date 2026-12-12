@@ -32,8 +32,10 @@ its last day.
 
 Stop the local devnet with `just -f devnet/Justfile clean`, which clears its
 connection details. Copy [`off-chain/.env.example`](off-chain/.env.example)
-to `off-chain/.env.local` and provide a preprod Blockfrost project ID and a
-preprod fee address. The project ID stays in the local frontend server.
+to `off-chain/.env.local` and provide a preprod fee address. The CLI and
+frontend use Koios without an API key. To use an externally supplied Koios
+token, set `KOIOS_API_TOKEN` in `.env.local`; the frontend server keeps it out
+of the browser.
 
 The frontend expects a deployed contracts-library Settings instance. Its
 operator sets `CARDANO_NETWORK=preprod` and a funded test-only `MNEMONIC`
