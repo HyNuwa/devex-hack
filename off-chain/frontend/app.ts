@@ -1,10 +1,11 @@
 import {
   BrowserWallet, certificate, customNetwork, deserializeAddress,
   KoiosProvider, MeshWallet, resolveRewardAddress, TxBuilder, YaciProvider,
-  type BuiltTx, type NetworkInput, type UTxO,
+  type BuiltTx, type NetworkInput, type TxWallet, type UTxO,
 } from "@meshsdk/core";
 import { GrantContract, monthlyUnlocks, protocolFee, readTranche, trancheAmount } from "../src/contract.js";
 import { launchSettings, settingsRefFor, type SettingsDeployment } from "../src/settings.js";
+import { sequentialWallet, walletRead } from "./browser-wallet.js";
 import { devnetPool, devnetRewardAccount } from "./devnet-stake.js";
 
 declare const __GRANT_CONFIG__: {
@@ -25,7 +26,7 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 let network: NetworkInput = "preprod";
 let deployment = config.deployment;
 let feeAddress = config.feeAddress;
-let wallet: BrowserWallet | MeshWallet | undefined;
+let wallet: TxWallet | undefined;
 let demos: { client: MeshWallet; freelancer: MeshWallet } | undefined;
 let walletAddress = "";
 let current: UTxO | undefined;
@@ -75,6 +76,7 @@ async function run(message: string, action: () => Promise<void>) {
 }
 
 async function confirm(built: BuiltTx, at?: string): Promise<UTxO[]> {
+  notice("Waiting for wallet signature…");
   await built.sign();
   await built.submit();
   notice(`Waiting for confirmation · ${built.txHash}`);
@@ -91,8 +93,10 @@ async function confirm(built: BuiltTx, at?: string): Promise<UTxO[]> {
 }
 
 async function selectWallet(next: BrowserWallet | MeshWallet, label: string) {
-  const address = await next.getChangeAddress();
-  wallet = next;
+  const address = next instanceof BrowserWallet
+    ? await walletRead("getChangeAddress", () => next.getChangeAddress())
+    : await next.getChangeAddress();
+  wallet = next instanceof BrowserWallet ? sequentialWallet(next) : next;
   walletAddress = address;
   text("wallet-info", `${label} · ${walletAddress}`);
 }
@@ -213,7 +217,7 @@ button("connect").onclick = () => void run("Requesting wallet access…", async 
   const id = field("wallets").value;
   if (!id) throw new Error("Install a CIP-30 wallet with a funded preprod account and reload.");
   const next = await BrowserWallet.enable(id);
-  if (await next.getNetworkId() !== 0) throw new Error("Switch your wallet to Cardano preprod first.");
+  if (await walletRead("getNetworkId", () => next.getNetworkId()) !== 0) throw new Error("Switch your wallet to Cardano preprod first.");
   await selectWallet(next, id);
   notice(deployment ? "Wallet connected. Make sure it is configured for preprod, not preview." : "Wallet connected; deploy and configure preprod Settings to transact.");
 });
