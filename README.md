@@ -6,7 +6,7 @@ Each tranche is released after client approval or on a scheduled monthly
 date. The freelancer controls the stake key attached to the locked ADA and
 can choose the pool and keep any staking rewards.
 
-**Team:** Facundo (project direction). Built on the repository's
+**Team:** 1Devz — Facundo (sole member). Built on the repository's
 [cardano-init](https://github.com/input-output-hk/cardano-init) scaffold.
 See the [protocol specification](spec/grant.md) and [profitability pitch](docs/pitch.pdf).
 
