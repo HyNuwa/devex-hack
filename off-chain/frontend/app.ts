@@ -9,7 +9,7 @@ import { sequentialWallet, walletRead } from "./browser-wallet.js";
 import { devnetPool, devnetRewardAccount } from "./devnet-stake.js";
 import { preprodProvider } from "./preprod-provider.js";
 import {
-  approveMilestone, canWithdraw, claimJob, createJob, deliverableLink, escrowQuote, jobSummary,
+  approveMilestone, canWithdraw, claimJob, createJob, deliverableLink, escrowQuote, jobsKey, jobSummary,
   loadJobs, lovelace, markMilestonePaid, resetDemoJobs, saveJobs, submitMilestone,
   type Job, type JobStatus, type Milestone, type ReleaseMode, type Role,
 } from "./jobs.js";
@@ -322,6 +322,15 @@ function updateJob(job: Job) {
   return storeJobs(jobs.map((item) => item.id === job.id ? job : item));
 }
 
+function syncJobs(latest: Job[]) {
+  jobs = latest;
+  if (view === "workspace" && !selectedJob()) {
+    view = "board";
+    selected = undefined;
+  }
+  render();
+}
+
 function reportSaved(message: string, saved: boolean) {
   notice(saved ? message : `${message} Browser storage is unavailable; changes won’t survive a reload.`, !saved);
 }
@@ -433,35 +442,51 @@ async function confirmFunding(job: Job, script: string, saved: boolean) {
   reportSaved(`Escrow funded on ${chain} · ${job.fundingTxHash}`, saved && stored);
 }
 
-function fundJob(job: Job) {
+async function fundLatestJob(id: Job["id"]) {
+  const latest = loadJobs();
+  const job = latest.find((item) => item.id === id);
+  syncJobs(latest);
+  if (!job) throw new Error("This job is no longer available in browser storage.");
+  if (job.fundedOnChain) {
+    notice("This job is already funded on-chain in another tab.");
+    return;
+  }
   if (job.fundingTxHash) {
-    void run("Checking the funding transaction…", async () => {
-      if (job.fundedOnChain || job.chain !== chain || role !== "client") return;
-      const script = contract().address(deserializeAddress(job.freelancerAddress!).stakeCredentialHash);
-      await confirmFunding(job, script, true);
-    });
+    if (job.chain !== chain) throw new Error(`This job belongs to ${job.chain}.`);
+    const script = contract().address(deserializeAddress(job.freelancerAddress!).stakeCredentialHash);
+    await confirmFunding(job, script, true);
     return;
   }
   const issue = fundingIssue(job);
-  if (role !== "client" || issue) { notice(issue ?? "Only the client can fund a job.", true); return; }
+  if (issue) throw new Error(issue);
   const quote = escrowQuote(job.milestones.map((m) => m.amountAda));
-  if (!window.confirm(`Lock ${displayAda(quote.totalAda)} for this freelancer on ${chain}? You will pay ${displayAda(quote.totalWithFeeAda)} plus the network fee. Escrow has no refunds.`)) return;
-  void run("Building the escrow deposit…", async () => {
-    const address = job.freelancerAddress!;
-    const grant = contract();
-    const built = await grant.create(address, job.milestones.map((m) => lovelace(m.amountAda)), feeAddress,
-      job.releaseMode === "monthly" ? job.milestones.map((m) => m.unlockAt!) : undefined);
-    const script = grant.address(deserializeAddress(address).stakeCredentialHash);
-    const milestones = job.milestones.map((milestone, index) => {
-      const output = built.outputs.find((item) => item.label === `tranche${index}`);
-      if (!output) throw new Error("The escrow outputs could not be identified.");
-      return { ...milestone, utxoRef: `${built.txHash}#${output.outputIndex}` };
-    });
-    await send(built);
-    const pending: Job = { ...job, clientAddress: walletAddress, chain, fundingTxHash: built.txHash, milestones };
-    const saved = updateJob(pending);
-    render();
-    await confirmFunding(pending, script, saved);
+  if (!window.confirm(`Lock ${displayAda(quote.totalAda)} for this freelancer on ${chain}? You will pay ${displayAda(quote.totalWithFeeAda)} plus the network fee. Escrow has no refunds.`)) {
+    notice("");
+    return;
+  }
+  notice("Building the escrow deposit…");
+  const address = job.freelancerAddress!;
+  const grant = contract();
+  const built = await grant.create(address, job.milestones.map((m) => lovelace(m.amountAda)), feeAddress,
+    job.releaseMode === "monthly" ? job.milestones.map((m) => m.unlockAt!) : undefined);
+  const script = grant.address(deserializeAddress(address).stakeCredentialHash);
+  const milestones = job.milestones.map((milestone, index) => {
+    const output = built.outputs.find((item) => item.label === `tranche${index}`);
+    if (!output) throw new Error("The escrow outputs could not be identified.");
+    return { ...milestone, utxoRef: `${built.txHash}#${output.outputIndex}` };
+  });
+  await send(built);
+  const pending: Job = { ...job, clientAddress: walletAddress, chain, fundingTxHash: built.txHash, milestones };
+  const saved = updateJob(pending);
+  render();
+  await confirmFunding(pending, script, saved);
+}
+
+function fundJob(job: Job) {
+  void run("Checking escrow status…", async () => {
+    if (role !== "client") throw new Error("Only the client can fund a job.");
+    if (!navigator.locks) return fundLatestJob(job.id);
+    await navigator.locks.request(`grantflow.fund.${job.id}`, () => fundLatestJob(job.id));
   });
 }
 
@@ -764,4 +789,9 @@ if (!config.devnet) {
 }
 milestoneField();
 render();
+window.addEventListener("storage", (event) => {
+  if ((event.key === jobsKey || event.key === null) && event.storageArea === window.localStorage) {
+    syncJobs(loadJobs());
+  }
+});
 setInterval(controls, 10_000);

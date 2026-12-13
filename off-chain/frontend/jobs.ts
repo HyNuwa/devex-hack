@@ -44,7 +44,7 @@ type Draft = Pick<Job, "id" | "title" | "description" | "category" | "clientName
   milestones: Pick<Milestone, "title" | "amountAda">[];
 };
 
-const jobsKey = "grantflow.jobs.v1";
+export const jobsKey = "grantflow.jobs.v1";
 type StorageSlot = Pick<Storage, "getItem" | "setItem">;
 
 export function lovelace(amount: number): bigint {
