@@ -56,6 +56,31 @@ const hasChainTx = (job: Job) => job.fundedOnChain || !!job.fundingTxHash;
 const linkedTranche = (utxo: UTxO) => jobs.some((job) => job.chain === chain &&
   job.milestones.some((m) => m.utxoRef === ref(utxo)));
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function icon(paths: string[], size = 16): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const iconCheck = () => icon(["M5 12.5l4.5 4.5L19 7.5"]);
+const iconExternal = () => icon(["M15 3h6v6", "M10 14L21 3", "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"]);
+const iconArrowRight = () => icon(["M5 12h14", "M13 6l6 6-6 6"]);
+
 function contract() {
   if (!wallet || !deployment) throw new Error("Connect a wallet and configure Settings first.");
   return new GrantContract({ provider, network, wallet, settings: settingsRefFor(deployment, 0) });
@@ -64,6 +89,34 @@ function contract() {
 function notice(message: string, error = false) {
   text("notice", message);
   $("notice").classList.toggle("error", error);
+}
+
+function updateRoleHint() {
+  text("role-hint", role === "client"
+    ? "Client mode: post jobs, review submitted deliverables, and approve milestone payouts. Demo data stays in this browser."
+    : "Freelancer mode: claim open jobs, submit deliverable links, and withdraw approved or unlocked ADA payouts.");
+}
+
+function renderHeroStats() {
+  const totals = jobs.reduce((acc, job) => {
+    const summary = jobSummary(job);
+    acc.totalAda += summary.totalAda;
+    acc.paidMilestones += job.milestones.filter((m) => m.status === "paid").length;
+    acc.totalMilestones += job.milestones.length;
+    if (job.status !== "completed") acc.activeJobs += 1;
+    return acc;
+  }, { totalAda: 0, paidMilestones: 0, totalMilestones: 0, activeJobs: 0 });
+
+  const stats: [string, string][] = [
+    ["Volume", `${totals.totalAda.toLocaleString("en", { maximumFractionDigits: 2 })} ADA`],
+    ["Paid", `${totals.paidMilestones}/${totals.totalMilestones}`],
+    ["Active", String(totals.activeJobs)],
+  ];
+  $("hero-stats").replaceChildren(...stats.map(([label, value]) => {
+    const cell = node("div");
+    cell.append(node("dt", "", label), node("dd", "", value));
+    return cell;
+  }));
 }
 
 function controls() {
@@ -78,12 +131,14 @@ function controls() {
   button("disconnect").hidden = !wallet;
   button("disconnect").disabled = busy;
   button("reset").disabled = busy;
+  $("wallet-status").classList.toggle("connected", !!wallet);
   for (const candidate of ["client", "freelancer"]) {
     button(candidate).setAttribute("aria-pressed", String(role === candidate));
     button(candidate).disabled = busy;
   }
+  updateRoleHint();
   button("post").hidden = role !== "client";
-  for (const id of ["post", "back", "cancel-post"]) button(id).disabled = busy;
+  for (const id of ["post", "back", "cancel-post", "brand-home"]) button(id).disabled = busy;
   button("lookup").disabled = busy || !walletReady();
   $("linked-tranche").hidden = !linked;
   button("approve").hidden = button("withdraw").hidden = linked;
@@ -277,18 +332,36 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", con
   return item;
 }
 
-function action(label: string, click: () => void, className = "", allowed = true) {
-  const item = node("button", className, label);
+function action(label: string, click: () => void, className = "", allowed = true, trailingIcon?: SVGSVGElement) {
+  const item = node("button", className);
   item.type = "button";
   item.dataset.operation = "";
   item.dataset.allowed = String(allowed);
+  item.append(node("span", "", label));
+  if (trailingIcon) item.append(trailingIcon);
   item.onclick = click;
   return item;
 }
 
 const jobLabels = { open: "Open", in_progress: "In progress", completed: "Completed" };
 const milestoneLabels = { pending: "Pending", submitted: "Submitted", approved: "Approved", paid: "Paid" };
+const filterLabels: Record<"all" | JobStatus, string> = { all: "All", open: "Open", in_progress: "In progress", completed: "Completed" };
 const statusPill = (status: string, label: string) => node("span", `pill status-${status}`, label);
+
+function switchRole(candidate: Role, reason?: string, focusTarget?: string) {
+  if (role === candidate) return;
+  void run("Switching roles…", async () => {
+    if (demos && wallet) await selectWallet(demos[candidate], `Demo ${candidate}`);
+    role = candidate;
+    try { localStorage.setItem(roleKey, role); } catch { /* storage unavailable */ }
+    if (view === "posting" && role === "freelancer") navigate("board");
+    else {
+      render();
+      if (focusTarget) $(focusTarget)?.focus();
+    }
+    notice(reason ?? (role === "client" ? "Viewing as Client." : "Viewing as Freelancer."));
+  });
+}
 
 function metrics(list: HTMLDListElement, values: [string, number][]) {
   list.replaceChildren(...values.map(([label, value]) => {
@@ -354,25 +427,59 @@ function takeJob(job: Job) {
 
 function renderBoard() {
   const visible = jobs.filter((job) => filter === "all" || job.status === filter);
-  text("job-count", `${visible.length} ${visible.length === 1 ? "job" : "jobs"}`);
+  text("job-count", `${visible.length} of ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}`);
+  const counts: Record<"all" | JobStatus, number> = {
+    all: jobs.length,
+    open: jobs.filter((j) => j.status === "open").length,
+    in_progress: jobs.filter((j) => j.status === "in_progress").length,
+    completed: jobs.filter((j) => j.status === "completed").length,
+  };
   document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((item) => {
-    item.setAttribute("aria-pressed", String(item.dataset.filter === filter));
+    const key = item.dataset.filter as "all" | JobStatus;
+    item.setAttribute("aria-pressed", String(key === filter));
+    item.replaceChildren(
+      node("span", "", filterLabels[key]),
+      node("span", "filter-count", String(counts[key])),
+    );
   });
   const list = $("jobs");
+  let primaryTakeUsed = false;
   list.replaceChildren(...visible.map((job) => {
     const card = node("article", "card job");
     const labels = node("div", "job-labels");
     labels.append(node("span", "eyebrow", job.category), statusPill(job.status, jobLabels[job.status]));
-    const description = node("p", "hint job-description", job.description);
-    const info = node("p", "job-budget", displayAda(jobSummary(job).totalAda));
-    info.append(node("span", "hint", job.releaseMode === "monthly" ? "Monthly vesting" : "Client-approved"));
+    const bylineText = job.freelancerName ? `${job.clientName} · ${job.freelancerName}` : job.clientName;
+    const description = node("p", "job-description", job.description);
+    const info = node("div", "job-budget");
+    info.append(
+      node("span", "budget-amount", displayAda(jobSummary(job).totalAda)),
+      node("span", "budget-mode", job.releaseMode === "monthly" ? "Monthly vesting" : "Client-approved"),
+    );
     const actions = node("div", "actions job-actions");
-    if (job.status === "open" && role === "freelancer") actions.append(action("Take job", () => takeJob(job)));
-    actions.append(action("Open workspace", () => navigate("workspace", job.id), "quiet"));
-    card.append(labels, node("h3", "", job.title), node("p", "byline", job.clientName), description, info, progress(job), actions);
+    if (job.status === "open" && role === "freelancer") {
+      const btnClass = primaryTakeUsed ? "quiet" : "";
+      primaryTakeUsed = true;
+      actions.append(action("Take job", () => takeJob(job), btnClass));
+    }
+    actions.append(action("Open workspace", () => navigate("workspace", job.id), "quiet", true, iconArrowRight()));
+    card.append(labels, node("h3", "job-title", job.title), node("p", "byline", bylineText), description, info, progress(job), actions);
     return card;
   }));
-  if (!visible.length) list.append(node("p", "card hint empty", "No jobs match this filter."));
+  if (!visible.length) {
+    const empty = node("div", "card empty-state");
+    empty.append(
+      node("h3", "", `No ${filterLabels[filter].toLowerCase()} jobs yet`),
+      node("p", "hint", filter === "completed"
+        ? "Jobs move here automatically once every milestone has been withdrawn or marked paid."
+        : "Switch filters or post a new job to populate this view."),
+      action("Show all jobs", () => {
+        filter = "all";
+        render();
+        document.querySelector<HTMLButtonElement>('[data-filter="all"]')?.focus();
+      }, "quiet"),
+    );
+    list.append(empty);
+  }
 }
 
 function quote() {
@@ -559,17 +666,37 @@ function submissionForm(job: Job, milestone: Milestone) {
   return form;
 }
 
+function roleHandoff(message: string, target: Role, buttonLabel: string) {
+  const box = node("div", "role-handoff");
+  box.append(
+    node("p", "", message),
+    action(buttonLabel, () => switchRole(target, undefined, "project-title"), "quiet"),
+  );
+  return box;
+}
+
 function timelineItem(job: Job, milestone: Milestone, index: number) {
   const item = node("li", "timeline-item");
-  const card = node("article", "card milestone");
+  item.dataset.status = milestone.status;
+
+  const marker = node("span", "timeline-node");
+  marker.setAttribute("aria-hidden", "true");
+  if (milestone.status === "paid") marker.append(iconCheck());
+
+  const highlightClass =
+    milestone.status === "submitted" && role === "client" && job.releaseMode === "milestone" ? " is-review" :
+    milestone.status === "approved" && role === "freelancer" ? " is-ready" : "";
+
+  const card = node("article", `card milestone${highlightClass}`);
   const heading = node("div", "section-header");
   const title = node("div");
   title.append(node("p", "eyebrow", `${job.releaseMode === "monthly" ? "Month" : "Milestone"} ${index + 1}`),
     node("h3", "", milestone.title));
   const labels = node("div", "milestone-labels");
-  labels.append(statusPill(milestone.status, milestoneLabels[milestone.status]), node("strong", "", displayAda(milestone.amountAda)));
+  labels.append(statusPill(milestone.status, milestoneLabels[milestone.status]), node("strong", "milestone-amount", displayAda(milestone.amountAda)));
   heading.append(title, labels);
   card.append(heading);
+
   if (milestone.unlockAt !== undefined) {
     card.append(node("p", "hint", `Unlock date: ${calendarDate(milestone.unlockAt)} UTC · No client approval needed`));
   }
@@ -580,11 +707,12 @@ function timelineItem(job: Job, milestone: Milestone, index: number) {
   const link = milestone.deliverableUrl && deliverableLink(milestone.deliverableUrl);
   if (link) {
     const review = node("div", "deliverable");
-    const anchor = node("a", "", "Open deliverable ↗");
+    const anchor = node("a");
     anchor.href = link;
     anchor.target = "_blank";
     anchor.rel = "noopener noreferrer";
     anchor.setAttribute("aria-label", `Open deliverable for ${milestone.title} in a new tab`);
+    anchor.append(node("span", "", "Open deliverable"), iconExternal());
     review.append(anchor);
     if (milestone.deliverableNote) review.append(node("p", "", milestone.deliverableNote));
     card.append(review);
@@ -602,6 +730,16 @@ function timelineItem(job: Job, milestone: Milestone, index: number) {
       card.append(withdraw);
       if (issue) card.append(node("p", "hint", issue));
     }
+    if (!hasChainTx(job)) {
+      const firstPendingId = job.milestones.find((m) => m.status === "pending")?.id;
+      if (role === "client" && milestone.status === "approved") {
+        card.append(roleHandoff("Approved and ready for payout.", "freelancer", "Switch to Freelancer to withdraw"));
+      } else if (role === "client" && milestone.status === "pending" && milestone.id === firstPendingId) {
+        card.append(roleHandoff("Waiting for freelancer deliverable.", "freelancer", "Switch to Freelancer to submit"));
+      } else if (role === "freelancer" && milestone.status === "submitted" && job.releaseMode === "milestone") {
+        card.append(roleHandoff("Waiting for client review.", "client", "Switch to Client to approve"));
+      }
+    }
   }
   if (milestone.utxoRef && milestone.status !== "paid") {
     const inspect = action("Inspect on-chain output", () => {
@@ -613,7 +751,7 @@ function timelineItem(job: Job, milestone: Milestone, index: number) {
     card.append(inspect);
   }
   if (milestone.txHash) card.append(node("p", "mono", `Release transaction: ${milestone.txHash}`));
-  item.append(card);
+  item.append(marker, card);
   return item;
 }
 
@@ -644,15 +782,25 @@ function renderWorkspace() {
   const title = node("h2", "", job.title);
   title.id = "project-title";
   title.tabIndex = -1;
-  header.append(labels, title, node("p", "byline", `Client: ${job.clientName} · Freelancer: ${job.freelancerName ?? "Not assigned"}`),
-    node("p", "project-description", job.description),
-    node("p", "hint", job.releaseMode === "monthly" ? "Monthly vesting" : "Client-approved milestones"));
-  if (job.status === "open" && role === "freelancer") header.append(action("Take job", () => takeJob(job)));
+  const meta = node("div", "project-meta");
+  meta.append(
+    node("span", "byline", `Client: ${job.clientName}`),
+    node("span", "byline", `Freelancer: ${job.freelancerName ?? "Not assigned"}`),
+    node("span", "pill", job.releaseMode === "monthly" ? "Monthly vesting" : "Client-approved milestones"),
+  );
+  header.append(labels, title, meta, node("p", "project-description", job.description));
+
+  const actionArea = node("div", "workspace-actions");
+  if (job.status === "open" && role === "freelancer") {
+    actionArea.append(action("Take job", () => takeJob(job)));
+  } else if (job.status === "open" && role === "client" && !hasChainTx(job)) {
+    actionArea.append(roleHandoff("Open for a freelancer to claim.", "freelancer", "Switch to Freelancer to take job"));
+  }
   const replaceDemoWallet = config.devnet && demos?.freelancerAddress === walletAddress &&
     !!job.freelancerAddress && job.freelancerAddress !== walletAddress;
   if (job.status === "in_progress" && role === "freelancer" && walletAddress &&
       (!job.freelancerAddress || replaceDemoWallet) && !hasChainTx(job)) {
-    header.append(action(replaceDemoWallet ? "Update freelancer wallet" : "Attach freelancer wallet", () => void run("Attaching wallet…", () => {
+    actionArea.append(action(replaceDemoWallet ? "Update freelancer wallet" : "Attach freelancer wallet", () => void run("Attaching wallet…", () => {
       const saved = updateJob({ ...job, freelancerAddress: walletAddress });
       render();
       $("project-title").focus();
@@ -663,28 +811,37 @@ function renderWorkspace() {
     const issue = job.fundingTxHash
       ? job.chain !== chain ? `This job belongs to ${job.chain}.` : !walletReady() ? "Connect to the configured testnet to check funding." : undefined
       : fundingIssue(job);
-    header.append(action(job.fundingTxHash ? "Check funding transaction" : "Fund escrow on-chain", () => fundJob(job), "", !issue));
-    if (issue) header.append(node("p", "hint", issue));
+    actionArea.append(action(job.fundingTxHash ? "Check funding transaction" : "Fund escrow on-chain", () => fundJob(job), "", !issue));
+    if (issue) actionArea.append(node("p", "hint", issue));
   }
+  if (actionArea.children.length) header.append(actionArea);
+
   const escrow = node("section", "card escrow");
   const escrowHeading = node("div", "section-header");
-  const badge = job.fundedOnChain ? `On-chain · ${job.chain}` : job.fundingTxHash ? "Funding pending" : "Demo · No ADA locked on-chain";
+  const badge = job.fundedOnChain ? `On-chain · ${job.chain}` : job.fundingTxHash ? "Funding pending" : "Demo · Simulated";
   escrowHeading.append(node("h3", "", "Escrow & staking"), node("span", "pill escrow-mode", badge));
   const values = jobSummary(job);
   const list = node("dl", "metrics");
   metrics(list, [["Total", values.totalAda], ["In escrow", values.inEscrowAda], ["Approved", values.approvedAda], ["Paid", values.paidAda]]);
   escrow.append(escrowHeading, list, progress(job), stakingPanel(job));
   if (job.fundingTxHash) escrow.append(node("p", "mono", `Funding transaction: ${job.fundingTxHash}`));
+
+  const summaryColumn = node("div", "workspace-summary");
+  summaryColumn.append(header, escrow);
+
   const timeline = node("section", "project-timeline");
-  timeline.append(node("p", "eyebrow", "WORK & PAYMENTS"), node("h3", "timeline-title", "Milestone timeline"));
-  if (job.status === "open") timeline.append(node("p", "hint", "This job is open. The freelancer can submit work after taking it."));
+  const timelineHead = node("div", "timeline-head");
+  timelineHead.append(node("p", "eyebrow", "Work & payments"), node("h3", "timeline-title", "Milestone timeline"));
+  if (job.status === "open") timelineHead.append(node("p", "hint", "This job is open. The freelancer can submit work after taking it."));
+  timeline.append(timelineHead);
   const entries = node("ol", "timeline");
   entries.append(...job.milestones.map((milestone, index) => timelineItem(job, milestone, index)));
   timeline.append(entries);
-  $("project").replaceChildren(header, escrow, timeline);
+  $("project").replaceChildren(summaryColumn, timeline);
 }
 
 function render() {
+  renderHeroStats();
   for (const section of ["board", "posting", "workspace"] as const) $(section).hidden = section !== view;
   if (view === "board") renderBoard();
   if (view === "workspace") renderWorkspace();
@@ -700,17 +857,7 @@ function disconnected() {
 
 button("setup").onclick = () => void run("Preparing local devnet wallets…", async () => { await setup(); render(); });
 for (const candidate of ["client", "freelancer"] as const) {
-  button(candidate).onclick = () => {
-    if (role === candidate) return;
-    void run("Switching roles…", async () => {
-      if (demos && wallet) await selectWallet(demos[candidate], `Demo ${candidate}`);
-      role = candidate;
-      try { localStorage.setItem(roleKey, role); } catch { /* storage unavailable */ }
-      if (view === "posting" && role === "freelancer") navigate("board");
-      else render();
-      notice(role === "client" ? "Viewing as Client." : "Viewing as Freelancer.");
-    });
-  };
+  button(candidate).onclick = () => switchRole(candidate);
 }
 button("connect").onclick = () => void run("Requesting wallet access…", async () => {
   const id = field("wallets").value;
@@ -742,6 +889,7 @@ document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((item) => 
 });
 button("post").onclick = () => navigate("posting");
 button("back").onclick = button("cancel-post").onclick = () => navigate("board");
+button("brand-home").onclick = () => { if (view !== "board") navigate("board"); };
 button("add-milestone").onclick = () => milestoneField(true);
 $<HTMLFormElement>("create").oninput = quote;
 $<HTMLFormElement>("create").onsubmit = (event) => {
@@ -777,7 +925,7 @@ $<HTMLFormElement>("create").onsubmit = (event) => {
   });
 };
 
-text("network", config.devnet ? "LOCAL DEVNET" : "CARDANO PREPROD");
+text("network", config.devnet ? "Local devnet" : "Cardano preprod");
 disconnected();
 if (!config.devnet) {
   for (const installed of BrowserWallet.getInstalledWallets()) {
