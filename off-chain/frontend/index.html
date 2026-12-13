@@ -3,59 +3,111 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Grantflow · Cardano milestone payments</title>
+    <meta name="description" content="Post a freelance job, track deliverables, and release payments with Cardano escrow.">
+    <title>Grantflow · Freelance milestone workspace</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/style.css">
   </head>
   <body>
-    <header class="top"><strong><span class="mark">G</span> Grantflow</strong><span id="network" class="tag"></span></header>
+    <header class="top">
+      <strong><span class="mark" aria-hidden="true">G</span> Grantflow</strong>
+      <span id="network" class="tag"></span>
+    </header>
     <main>
       <section class="hero">
-        <p class="eyebrow">CARDANO · FREELANCER GRANTS</p>
-        <h1>Fund once.<br><em>Pay as work lands.</em></h1>
-        <p>Put the whole budget on-chain up front. Release it by milestone or month, while the freelancer controls the stake and earns the rewards.</p>
+        <p class="eyebrow">FREELANCE WORK · CARDANO ESCROW</p>
+        <h1>Fund once. <em>Pay as work lands.</em></h1>
+        <p>Post a job, agree on milestones, and follow each deliverable through to payment. On-chain escrow lets the freelancer earn staking rewards while funds are locked.</p>
       </section>
-      <section class="card session">
-        <div><p class="eyebrow">01 / WALLET</p><h2>Connect to get started</h2><p id="wallet-info"></p></div>
-        <div class="actions">
-          <button id="setup">Start devnet demo</button>
-          <select id="wallets" aria-label="CIP-30 wallet"></select><button id="connect">Connect wallet</button>
-          <button id="client" class="quiet">Use client</button><button id="freelancer" class="quiet">Use freelancer</button>
+      <section class="card session" aria-labelledby="session-title">
+        <div>
+          <p class="eyebrow" id="session-title">Interactive demo</p>
+          <p class="hint">Switch roles to try both sides. Jobs and deliverables stay in this browser; demo payments are simulated.</p>
         </div>
+        <div class="actions">
+          <div class="segmented" role="group" aria-label="Act as">
+            <button id="client" type="button" aria-pressed="true">Client</button>
+            <button id="freelancer" type="button" aria-pressed="false">Freelancer</button>
+          </div>
+          <button id="reset" type="button" class="text-button">Reset demo</button>
+        </div>
+        <details class="wallet-settings">
+          <summary>Testnet wallet <span id="wallet-status" class="hint">Not connected</span></summary>
+          <p id="wallet-info" class="hint"></p>
+          <div class="actions">
+            <button id="setup" type="button" hidden>Start devnet demo</button>
+            <select id="wallets" aria-label="CIP-30 wallet" hidden><option value="">Select a wallet</option></select>
+            <button id="connect" type="button" hidden>Connect wallet</button>
+            <button id="disconnect" type="button" class="quiet" hidden>Disconnect wallet</button>
+          </div>
+        </details>
       </section>
       <div id="notice" role="status" aria-live="polite" class="notice"></div>
-      <div class="grid">
-        <section class="card">
-          <p class="eyebrow">02 / FUND</p><h2>Create a grant</h2>
-          <form id="create">
-            <label>Freelancer base address<input id="beneficiary" required placeholder="addr_test1…" spellcheck="false"></label>
-            <label>Release schedule<select id="mode"><option value="milestone">Client-approved milestones</option><option value="monthly">Monthly vesting</option></select></label>
-            <label>Tranche amounts in ADA (comma-separated)<input id="amounts" value="30, 45, 25" required></label>
-            <label id="date-label" hidden>First unlock date (UTC)<input id="first-date" type="date"></label>
-            <p id="quote" class="hint"></p>
-            <button id="deposit">Fund grant</button>
-          </form>
-        </section>
-        <section class="card">
-          <p class="eyebrow">03 / RELEASE</p><h2>Open a tranche</h2>
-          <form id="open">
-            <label>Transaction output reference<input id="reference" required placeholder="Transaction hash#output index" spellcheck="false"></label>
-            <button id="lookup" class="quiet">Find tranche</button>
-          </form>
-          <div id="tranche" hidden>
-            <h3 id="tranche-state"></h3>
-            <div class="actions"><button id="approve">Approve milestone</button><button id="withdraw">Withdraw ADA</button></div>
-            <hr>
-            <p class="eyebrow">FREELANCER STAKE</p>
-            <p id="reward-address" class="mono"></p><p id="delegation" class="hint"></p>
-            <button id="delegate" class="quiet" hidden>Delegate to devnet pool</button>
+      <section id="board" aria-labelledby="board-title">
+        <div class="section-header">
+          <div><p class="eyebrow">FIND WORK</p><h2 id="board-title" tabindex="-1">Job board</h2></div>
+          <button id="post" type="button">+ Post a job</button>
+        </div>
+        <div class="toolbar">
+          <div class="filters" role="group" aria-label="Filter jobs">
+            <button type="button" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-filter="open" aria-pressed="false">Open</button>
+            <button type="button" data-filter="in_progress" aria-pressed="false">In progress</button>
+            <button type="button" data-filter="completed" aria-pressed="false">Completed</button>
           </div>
-        </section>
-      </div>
-      <section class="card">
-        <p class="eyebrow">04 / SHARE</p><h2>Tranches created here</h2>
-        <div id="created"><p class="hint">Fund a grant to get shareable on-chain output references.</p></div>
+          <p id="job-count" class="hint" aria-live="polite"></p>
+        </div>
+        <div id="jobs" class="job-list"></div>
       </section>
+      <section id="posting" hidden aria-labelledby="posting-title">
+        <button id="cancel-post" type="button" class="text-button back">← Job board</button>
+        <div class="card">
+          <p class="eyebrow">NEW PROJECT</p><h2 id="posting-title" tabindex="-1">Post a job</h2>
+          <p class="hint">Outline the work and the payment schedule. Posting doesn’t move ADA.</p>
+          <form id="create">
+            <div class="form-grid">
+              <label>Job title<input id="job-title" required maxlength="120" placeholder="e.g. Design a wallet onboarding flow"></label>
+              <label>Category<select id="category" required><option value="">Select a category</option><option>Development</option><option>Design</option><option>Documentation</option><option>Research</option><option>Other</option></select></label>
+            </div>
+            <label>Description<textarea id="description" required maxlength="2000" rows="4" placeholder="What should the freelancer deliver?"></textarea></label>
+            <div class="form-grid">
+              <label>Release schedule<select id="mode"><option value="milestone">Client-approved milestones</option><option value="monthly">Monthly vesting</option></select></label>
+              <label id="date-label" hidden>First unlock date (UTC)<input id="first-date" type="date"></label>
+            </div>
+            <label>Freelancer base address <span class="hint">(optional; needed for on-chain funding)</span><input id="beneficiary" placeholder="addr_test1…" spellcheck="false"></label>
+            <div class="section-header"><h3>Milestone payments</h3><button id="add-milestone" type="button" class="quiet">+ Add milestone</button></div>
+            <p class="hint">Add 1–12 milestones, at least 3 ADA each.</p>
+            <div id="milestone-fields"></div>
+            <div class="breakdown" aria-labelledby="quote-title">
+              <h3 id="quote-title">Transparent escrow breakdown</h3>
+              <dl id="quote" class="metrics" aria-live="polite"></dl>
+              <p class="hint">Opening fee: 1%, minimum 1 ADA. The Cardano network fee is separate and shown by your wallet. No fee is charged to post a job.</p>
+            </div>
+            <button type="submit">Post job</button>
+          </form>
+        </div>
+      </section>
+      <section id="workspace" hidden aria-label="Project workspace">
+        <button id="back" type="button" class="text-button back">← Job board</button>
+        <div id="project"></div>
+      </section>
+      <details class="card technical" id="technical">
+        <summary>On-chain technical details</summary>
+        <p class="hint">Inspect a tranche by reference, including ones created outside this browser. Connect a testnet wallet to use chain tools.</p>
+        <form id="open">
+          <label>Transaction output reference<input id="reference" required placeholder="Transaction hash#output index" spellcheck="false"></label>
+          <button id="lookup" class="quiet">Find tranche</button>
+        </form>
+        <div id="tranche" hidden>
+          <h3 id="tranche-state"></h3>
+          <p id="linked-tranche" class="hint" hidden>Manage approvals and payments for this tranche in its workspace.</p>
+          <div class="actions"><button id="approve" type="button">Approve milestone</button><button id="withdraw" type="button">Withdraw ADA</button></div>
+          <hr>
+          <p class="eyebrow">FREELANCER STAKE</p>
+          <p id="reward-address" class="mono"></p><p id="delegation" class="hint"></p>
+          <button id="delegate" type="button" class="quiet" hidden>Delegate to devnet pool</button>
+        </div>
+      </details>
       <footer>Test networks only · Prototype, not audited · No refunds after funding</footer>
     </main>
     <script type="module" src="/bootstrap.js"></script>

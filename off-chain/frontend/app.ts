@@ -3,11 +3,16 @@ import {
   MeshWallet, resolveRewardAddress, TxBuilder, YaciProvider,
   type BuiltTx, type NetworkInput, type TxWallet, type UTxO,
 } from "@meshsdk/core";
-import { GrantContract, monthlyUnlocks, protocolFee, readTranche, trancheAmount } from "../src/contract.js";
+import { GrantContract, hasBundledBlueprint, readTranche, trancheAmount } from "../src/contract.js";
 import { launchSettings, settingsRefFor, type SettingsDeployment } from "../src/settings.js";
 import { sequentialWallet, walletRead } from "./browser-wallet.js";
 import { devnetPool, devnetRewardAccount } from "./devnet-stake.js";
 import { preprodProvider } from "./preprod-provider.js";
+import {
+  approveMilestone, canWithdraw, claimJob, createJob, deliverableLink, escrowQuote, jobsKey, jobSummary,
+  loadJobs, lovelace, markMilestonePaid, resetDemoJobs, saveJobs, submitMilestone,
+  type Job, type JobStatus, type Milestone, type ReleaseMode, type Role,
+} from "./jobs.js";
 
 declare const __GRANT_CONFIG__: {
   devnet: boolean; faucet: boolean; pools: boolean;
@@ -24,15 +29,32 @@ const text = (id: string, message: string) => { $(id).textContent = message; };
 const ref = (utxo: UTxO) => `${utxo.input.txHash}#${utxo.input.outputIndex}`;
 const ada = (amount: bigint) => (Number(amount) / 1_000_000).toLocaleString("en", { maximumFractionDigits: 6 });
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const chain = config.devnet ? "devnet" : "preprod";
+const roleKey = "grantflow.role.v1";
+const displayAda = (amount: number) => `${amount.toLocaleString("en", { maximumFractionDigits: 6 })} ADA`;
+const calendarDate = (value: string | number) => new Intl.DateTimeFormat("en", {
+  dateStyle: "medium", timeZone: "UTC",
+}).format(new Date(value));
+const now = () => new Date().toISOString();
 let network: NetworkInput = "preprod";
 let deployment = config.deployment;
 let feeAddress = config.feeAddress;
 let wallet: TxWallet | undefined;
-let demos: { client: MeshWallet; freelancer: MeshWallet } | undefined;
+let demos: { client: MeshWallet; freelancer: MeshWallet; freelancerAddress: string } | undefined;
 let walletAddress = "";
 let current: UTxO | undefined;
 let busy = false;
-const created: { reference: string; label: string; spent?: boolean }[] = [];
+let jobs = loadJobs();
+let role: Role = "client";
+try { if (localStorage.getItem(roleKey) === "freelancer") role = "freelancer"; } catch { /* storage unavailable */ }
+let view: "board" | "posting" | "workspace" = "board";
+let filter: "all" | JobStatus = "all";
+let selected: Job["id"] | undefined;
+const selectedJob = () => jobs.find((job) => job.id === selected);
+const walletReady = () => !!wallet && !!deployment && hasBundledBlueprint();
+const hasChainTx = (job: Job) => job.fundedOnChain || !!job.fundingTxHash;
+const linkedTranche = (utxo: UTxO) => jobs.some((job) => job.chain === chain &&
+  job.milestones.some((m) => m.utxoRef === ref(utxo)));
 
 function contract() {
   if (!wallet || !deployment) throw new Error("Connect a wallet and configure Settings first.");
@@ -45,52 +67,70 @@ function notice(message: string, error = false) {
 }
 
 function controls() {
-  const ready = Boolean(wallet && deployment);
   const tranche = current && readTranche(current);
   const ownKey = walletAddress ? deserializeAddress(walletAddress).pubKeyHash : "";
-  button("setup").hidden = !config.devnet || !!demos;
+  const linked = !!current && linkedTranche(current);
+  button("setup").hidden = !config.devnet || !!wallet;
+  button("setup").textContent = demos ? "Use devnet wallets" : "Start devnet demo";
   button("setup").disabled = busy || !config.faucet;
-  button("connect").hidden = $("wallets").hidden = config.devnet;
+  button("connect").hidden = $("wallets").hidden = config.devnet || !!wallet;
   button("connect").disabled = busy;
-  for (const role of ["client", "freelancer"]) {
-    button(role).hidden = !demos;
-    button(role).disabled = busy;
+  button("disconnect").hidden = !wallet;
+  button("disconnect").disabled = busy;
+  button("reset").disabled = busy;
+  for (const candidate of ["client", "freelancer"]) {
+    button(candidate).setAttribute("aria-pressed", String(role === candidate));
+    button(candidate).disabled = busy;
   }
-  button("deposit").disabled = busy || !ready || !feeAddress;
-  button("lookup").disabled = busy || !ready;
-  button("approve").disabled = busy || tranche?.schedule.state !== "pending" || tranche.client !== ownKey;
-  button("withdraw").disabled = busy || !tranche || tranche.schedule.state === "pending" ||
+  button("post").hidden = role !== "client";
+  for (const id of ["post", "back", "cancel-post"]) button(id).disabled = busy;
+  button("lookup").disabled = busy || !walletReady();
+  $("linked-tranche").hidden = !linked;
+  button("approve").hidden = button("withdraw").hidden = linked;
+  button("approve").disabled = !walletReady() || busy || tranche?.schedule.state !== "pending" || tranche.client !== ownKey;
+  button("withdraw").disabled = !walletReady() || busy || !tranche || tranche.schedule.state === "pending" ||
     tranche.freelancer !== ownKey || (tranche.schedule.state === "timed" && tranche.schedule.unlockAt > Date.now());
   button("delegate").hidden = !config.pools || !tranche || tranche.freelancer !== ownKey;
   button("delegate").disabled = busy;
-  document.querySelectorAll<HTMLButtonElement>(".entry button").forEach((item) => { item.disabled = busy; });
+  document.querySelectorAll<HTMLButtonElement>("button[data-operation]").forEach((item) => {
+    item.disabled = busy || item.dataset.allowed === "false" || Number(item.dataset.unlock) > Date.now();
+  });
 }
 
-async function run(message: string, action: () => Promise<void>) {
+async function run(message: string, action: () => void | Promise<void>) {
   if (busy) return;
   busy = true;
   controls();
   notice(message);
   try { await action(); }
-  catch (error) { notice(error instanceof Error ? error.message : "Chain request failed; try again.", true); }
+  catch (error) { notice(error instanceof Error ? error.message : "Request failed; try again.", true); }
   finally { busy = false; controls(); }
 }
 
-async function confirm(built: BuiltTx, at?: string): Promise<UTxO[]> {
-  notice("Waiting for wallet signature…");
-  await built.sign();
-  await built.submit();
-  notice(`Waiting for confirmation · ${built.txHash}`);
+async function waitForOutputs(txHash: string, at?: string, expected: string[] = []): Promise<UTxO[]> {
+  notice(`Waiting for confirmation · ${txHash}`);
   for (let i = 0; i < 90; i++) {
     try {
-      const outputs = await provider.fetchUTxOs(built.txHash);
-      if (outputs.length && (!at || (await provider.fetchAddressUTxOs(at)).some((u) => u.input.txHash === built.txHash))) {
+      const outputs = await provider.fetchUTxOs(txHash);
+      if (outputs.length && expected.every((reference) => outputs.some((u) => ref(u) === reference)) &&
+          (!at || (await provider.fetchAddressUTxOs(at)).some((u) => u.input.txHash === txHash))) {
         return outputs;
       }
     } catch { /* not indexed yet */ }
     await wait(2000);
   }
-  throw new Error(`Submitted but not yet indexed: ${built.txHash}. Check the chain before retrying.`);
+  throw new Error(`Submitted but not yet indexed: ${txHash}. Check the chain before retrying.`);
+}
+
+async function send(built: BuiltTx) {
+  notice("Waiting for wallet signature…");
+  await built.sign();
+  await built.submit();
+}
+
+async function confirm(built: BuiltTx, at?: string): Promise<UTxO[]> {
+  await send(built);
+  return waitForOutputs(built.txHash, at);
 }
 
 async function selectWallet(next: BrowserWallet | MeshWallet, label: string) {
@@ -99,11 +139,16 @@ async function selectWallet(next: BrowserWallet | MeshWallet, label: string) {
     : await next.getChangeAddress();
   wallet = next instanceof BrowserWallet ? sequentialWallet(next) : next;
   walletAddress = address;
+  text("wallet-status", `${label} connected`);
   text("wallet-info", `${label} · ${walletAddress}`);
 }
 
 async function setup() {
   if (!(provider instanceof YaciProvider)) return;
+  if (demos) {
+    await selectWallet(demos[role], `Demo ${role}`);
+    return;
+  }
   let slotLengthMs = 1000;
   let epochLength = 432_000;
   try {
@@ -137,141 +182,79 @@ async function setup() {
   await confirm(launch.built, clientAddress);
   deployment = launch.deployment;
   feeAddress = await feeWallet.getChangeAddress();
-  demos = { client, freelancer };
-  field("beneficiary").value = recipientAddress;
-  await selectWallet(client, "Demo client");
-  notice("Devnet ready. Fund a grant, approve a milestone as client, then switch to the freelancer to withdraw.");
+  demos = { client, freelancer, freelancerAddress: recipientAddress };
+  await selectWallet(demos[role], `Demo ${role}`);
+  notice("Devnet ready. Take a job as freelancer to attach the test wallet, then fund it as client.");
 }
 
-function amounts() {
-  return field("amounts").value.split(",").map((entry) => {
-    const match = /^(\d+)(?:\.(\d{1,6}))?$/.exec(entry.trim());
-    if (!match) throw new Error("Enter comma-separated ADA amounts with up to six decimal places.");
-    return BigInt(match[1]) * 1_000_000n + BigInt((match[2] ?? "").padEnd(6, "0"));
-  });
-}
-
-function quote() {
+async function delegation(stakeKey: string, rewardAddress: string) {
   try {
-    const principal = amounts().reduce((sum, amount) => sum + amount, 0n);
-    text("quote", `${ada(principal)} ADA principal + ${ada(protocolFee(principal))} ADA opening fee + network fee.`);
-  } catch { text("quote", "Use comma-separated amounts, e.g. 30, 45, 25."); }
-  $("date-label").hidden = field("mode").value !== "monthly";
-  field("first-date").required = !$("date-label").hidden;
+    const account = config.pools ? await devnetRewardAccount(stakeKey) : await provider.fetchAccountInfo(rewardAddress);
+    return account?.poolId
+      ? `Delegated to ${account.poolId} · ${ada(BigInt(account.rewards ?? "0"))} ADA withdrawable rewards`
+      : "No pool delegation reported. The freelancer can delegate and claim rewards using their wallet.";
+  } catch {
+    return "Stake account not indexed or not registered. The freelancer controls this stake key.";
+  }
 }
 
 async function show(utxo: UTxO) {
-  current = utxo;
   const tranche = readTranche(utxo);
+  current = utxo;
   const schedule = tranche.schedule;
   $("tranche").hidden = false;
   field("reference").value = ref(utxo);
   text("tranche-state", `${ada(trancheAmount(utxo))} ADA · ${schedule.state === "pending" ? "Awaiting approval" :
-    schedule.state === "approved" ? "Approved" : `Unlocks ${new Date(schedule.unlockAt).toISOString().slice(0, 10)} UTC`}`);
-  text("reward-address", resolveRewardAddress(utxo.output.address));
+    schedule.state === "approved" ? "Approved" : `Unlocks ${calendarDate(schedule.unlockAt)} UTC`}`);
+  const rewardAddress = resolveRewardAddress(utxo.output.address);
+  text("reward-address", rewardAddress);
   text("delegation", "Looking up delegation…");
-  try {
-    const account = config.pools ? await devnetRewardAccount(tranche.stakeKey)
-      : (await contract().delegation(tranche.stakeKey)).account;
-    text("delegation", account?.poolId
-      ? `Delegated to ${account.poolId} · ${ada(BigInt(account.rewards ?? "0"))} ADA withdrawable rewards`
-      : "No pool delegation reported. The freelancer can delegate and claim rewards using their wallet.");
-  } catch {
-    text("delegation", "Stake account not indexed or not registered. The freelancer controls this stake key.");
-  }
+  text("delegation", await delegation(tranche.stakeKey, rewardAddress));
 }
 
-function renderCreated() {
-  $("created").replaceChildren(...created.map((entry) => {
-    const item = document.createElement("div");
-    item.className = "entry";
-    const details = document.createElement("div");
-    const label = document.createElement("strong");
-    label.textContent = entry.label;
-    const reference = document.createElement("div");
-    reference.className = "mono";
-    reference.textContent = entry.reference;
-    details.append(label, reference);
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "quiet";
-    open.textContent = "Open";
-    open.onclick = () => {
-      field("reference").value = entry.reference;
-      $<HTMLFormElement>("open").requestSubmit();
-    };
-    item.append(details);
-    if (!entry.spent) item.append(open);
-    return item;
-  }));
+function clearTranche() {
+  current = undefined;
+  $("tranche").hidden = true;
 }
 
-button("setup").onclick = () => void run("Starting two funded test wallets and launching Settings…", setup);
-for (const role of ["client", "freelancer"] as const) {
-  button(role).onclick = () => void run("Switching demo wallet…", async () => {
-    if (demos) await selectWallet(demos[role], `Demo ${role}`);
-    if (current) await show(current);
-    notice(`Using demo ${role} wallet.`);
-  });
+function parseRef(value: string) {
+  const match = /^([0-9a-f]{64})#(\d+)$/i.exec(value.trim());
+  if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error("Use a transaction hash followed by # and its output index.");
+  return { txHash: match[1].toLowerCase(), outputIndex: Number(match[2]) };
 }
-button("connect").onclick = () => void run("Requesting wallet access…", async () => {
-  const id = field("wallets").value;
-  if (!id) throw new Error("Install a CIP-30 wallet with a funded preprod account and reload.");
-  const next = await BrowserWallet.enable(id);
-  if (await walletRead("getNetworkId", () => next.getNetworkId()) !== 0) throw new Error("Switch your wallet to Cardano preprod first.");
-  await selectWallet(next, id);
-  notice(deployment ? "Wallet connected. Make sure it is configured for preprod, not preview." : "Wallet connected; deploy and configure preprod Settings to transact.");
-});
-$<HTMLFormElement>("create").onsubmit = (event) => {
-  event.preventDefault();
-  void run("Building the upfront deposit…", async () => {
-    const parts = amounts();
-    const dates = field("mode").value === "monthly" ? monthlyUnlocks(field("first-date").value, parts.length) : undefined;
-    const address = field("beneficiary").value.trim();
-    const grant = contract();
-    const script = grant.address(deserializeAddress(address).stakeCredentialHash);
-    const built = await grant.create(address, parts, feeAddress, dates);
-    const locked = (await confirm(built, script)).filter((utxo) => utxo.output.address === script);
-    locked.forEach((utxo, i) => created.unshift({
-      reference: ref(utxo), label: `${dates ? "Month" : "Milestone"} ${i + 1} · ${ada(trancheAmount(utxo))} ADA`,
-    }));
-    renderCreated();
-    if (locked.length) await show(locked[0]);
-    notice(`Grant funded · ${locked.length} tranches locked · ${built.txHash}`);
-  });
-};
+
+async function release(prior: UTxO, action: "approve" | "withdraw") {
+  const grant = contract();
+  const built = await grant.act(prior, action);
+  const nextAddress = action === "approve" ? prior.output.address : grant.payoutAddress(readTranche(prior));
+  const expected = built.outputs.find((output) => output.label === (action === "approve" ? "approved" : "payout"));
+  if (!expected) throw new Error("The release output could not be identified.");
+  const expectedRef = `${expected.txHash}#${expected.outputIndex}`;
+  await send(built);
+  const outputs = await waitForOutputs(built.txHash, nextAddress, [expectedRef]);
+  return { utxo: outputs.find((output) => ref(output) === expectedRef)!, txHash: built.txHash };
+}
+
 $<HTMLFormElement>("open").onsubmit = (event) => {
   event.preventDefault();
   void run("Looking up the on-chain output…", async () => {
-    const match = /^([0-9a-f]{64})#(\d+)$/i.exec(field("reference").value.trim());
-    if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error("Use a transaction hash followed by # and its output index.");
-    current = undefined;
-    $("tranche").hidden = true;
-    await show(await contract().load({ txHash: match[1].toLowerCase(), outputIndex: Number(match[2]) }));
+    clearTranche();
+    await show(await contract().load(parseRef(field("reference").value)));
     notice("Tranche loaded from chain.");
   });
 };
 for (const action of ["approve", "withdraw"] as const) {
   button(action).onclick = () => void run("Building the release transaction…", async () => {
-    if (!current) return;
+    if (!current || linkedTranche(current)) return;
     const prior = current;
-    const grant = contract();
-    const built = await grant.act(prior, action);
-    const nextAddress = action === "approve" ? prior.output.address : grant.payoutAddress(readTranche(prior));
-    const outputs = await confirm(built, nextAddress);
-    const next = outputs.find((utxo) => utxo.output.address === prior.output.address && utxo.output.plutusData);
-    const entry = created.find((item) => item.reference === ref(prior));
-    if (action === "approve" && next) {
-      if (entry) { entry.reference = ref(next); entry.label += " · Approved"; }
-      await show(next);
-      notice(`Milestone approved · share the new output reference with the freelancer.`);
+    const { utxo, txHash } = await release(prior, action);
+    if (action === "approve") {
+      await show(utxo);
+      notice("Milestone approved. Share the new output reference with the freelancer.");
     } else {
-      if (entry) { entry.spent = true; entry.label += " · Withdrawn"; }
-      current = undefined;
-      $("tranche").hidden = true;
-      notice(`${ada(trancheAmount(prior))} ADA withdrawn by the freelancer · ${built.txHash}`);
+      clearTranche();
+      notice(`${ada(trancheAmount(prior))} ADA withdrawn by the freelancer · ${txHash}`);
     }
-    renderCreated();
   });
 }
 
@@ -283,11 +266,519 @@ button("delegate").onclick = () => void run("Preparing the freelancer’s delega
   const built = await new TxBuilder({ network, provider }).build([part], { payer: wallet });
   await confirm(built, walletAddress);
   await show(current);
+  if (view === "workspace") renderWorkspace();
   notice(`Freelancer delegation confirmed · ${built.txHash}`);
 });
 
+function node<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", content?: string): HTMLElementTagNameMap[K] {
+  const item = document.createElement(tag);
+  item.className = className;
+  if (content !== undefined) item.textContent = content;
+  return item;
+}
+
+function action(label: string, click: () => void, className = "", allowed = true) {
+  const item = node("button", className, label);
+  item.type = "button";
+  item.dataset.operation = "";
+  item.dataset.allowed = String(allowed);
+  item.onclick = click;
+  return item;
+}
+
+const jobLabels = { open: "Open", in_progress: "In progress", completed: "Completed" };
+const milestoneLabels = { pending: "Pending", submitted: "Submitted", approved: "Approved", paid: "Paid" };
+const statusPill = (status: string, label: string) => node("span", `pill status-${status}`, label);
+
+function metrics(list: HTMLDListElement, values: [string, number][]) {
+  list.replaceChildren(...values.map(([label, value]) => {
+    const cell = node("div");
+    cell.append(node("dt", "", label), node("dd", "", displayAda(value)));
+    return cell;
+  }));
+}
+
+function progress(job: Job) {
+  const summary = jobSummary(job);
+  const wrap = node("div", "progress");
+  const caption = node("div", "progress-caption");
+  const paid = job.milestones.filter((milestone) => milestone.status === "paid").length;
+  caption.append(node("span", "", `${paid} of ${job.milestones.length} milestones paid`),
+    node("strong", "", `${summary.progressPct}%`));
+  const track = node("progress");
+  track.max = 100;
+  track.value = summary.progressPct;
+  track.setAttribute("aria-label", `Payment progress for ${job.title}`);
+  wrap.append(caption, track);
+  return wrap;
+}
+
+function storeJobs(updated: Job[]) {
+  jobs = updated;
+  return saveJobs(jobs);
+}
+
+function updateJob(job: Job) {
+  return storeJobs(jobs.map((item) => item.id === job.id ? job : item));
+}
+
+function syncJobs(latest: Job[]) {
+  jobs = latest;
+  if (view === "workspace" && !selectedJob()) {
+    view = "board";
+    selected = undefined;
+  }
+  render();
+}
+
+function reportSaved(message: string, saved: boolean) {
+  notice(saved ? message : `${message} Browser storage is unavailable; changes won’t survive a reload.`, !saved);
+}
+
+function navigate(next: typeof view, id?: string) {
+  view = next;
+  selected = id;
+  render();
+  $(next === "workspace" ? "project-title" : `${next}-title`).focus();
+}
+
+function takeJob(job: Job) {
+  void run("Taking job…", () => {
+    if (role !== "freelancer") throw new Error("Switch to the Freelancer role to take a job.");
+    const next = claimJob(job, "You (Freelancer)", walletAddress || undefined);
+    const saved = updateJob(next);
+    navigate("workspace", job.id);
+    reportSaved("Job accepted. Submit a deliverable when your first milestone is ready.", saved);
+  });
+}
+
+function renderBoard() {
+  const visible = jobs.filter((job) => filter === "all" || job.status === filter);
+  text("job-count", `${visible.length} ${visible.length === 1 ? "job" : "jobs"}`);
+  document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((item) => {
+    item.setAttribute("aria-pressed", String(item.dataset.filter === filter));
+  });
+  const list = $("jobs");
+  list.replaceChildren(...visible.map((job) => {
+    const card = node("article", "card job");
+    const labels = node("div", "job-labels");
+    labels.append(node("span", "eyebrow", job.category), statusPill(job.status, jobLabels[job.status]));
+    const description = node("p", "hint job-description", job.description);
+    const info = node("p", "job-budget", displayAda(jobSummary(job).totalAda));
+    info.append(node("span", "hint", job.releaseMode === "monthly" ? "Monthly vesting" : "Client-approved"));
+    const actions = node("div", "actions job-actions");
+    if (job.status === "open" && role === "freelancer") actions.append(action("Take job", () => takeJob(job)));
+    actions.append(action("Open workspace", () => navigate("workspace", job.id), "quiet"));
+    card.append(labels, node("h3", "", job.title), node("p", "byline", job.clientName), description, info, progress(job), actions);
+    return card;
+  }));
+  if (!visible.length) list.append(node("p", "card hint empty", "No jobs match this filter."));
+}
+
+function quote() {
+  const amounts = Array.from($("milestone-fields").querySelectorAll<HTMLInputElement>(".amount"), (input) => input.valueAsNumber);
+  const estimate = escrowQuote(amounts.filter((amount) => Number.isFinite(amount)).filter((amount) => {
+    try { return lovelace(amount) >= 3_000_000n; } catch { return false; }
+  }));
+  metrics($<HTMLDListElement>("quote"), [
+    ["Principal", estimate.totalAda], ["Opening fee", estimate.openingFeeAda], ["Total before network fee", estimate.totalWithFeeAda],
+  ]);
+  $("date-label").hidden = field("mode").value !== "monthly";
+  field("first-date").required = !$("date-label").hidden;
+  const rows = Array.from($("milestone-fields").children);
+  button("add-milestone").disabled = rows.length >= 12;
+  rows.forEach((row, index) => {
+    row.querySelector("label > span")!.textContent = `Milestone ${index + 1} title`;
+    const remove = row.querySelector("button")!;
+    remove.disabled = rows.length === 1;
+    remove.dataset.allowed = String(rows.length > 1);
+    remove.setAttribute("aria-label", `Remove milestone ${index + 1}`);
+  });
+}
+
+function milestoneField(focus = false) {
+  const row = node("div", "milestone-field");
+  const titleLabel = node("label");
+  const title = node("input", "milestone-title");
+  title.required = true;
+  title.maxLength = 120;
+  title.placeholder = "e.g. Deliver the first prototype";
+  titleLabel.append(node("span"), title);
+  const amountLabel = node("label", "", "Amount (ADA)");
+  const amount = node("input", "amount");
+  amount.type = "number";
+  amount.min = "3";
+  amount.step = "0.000001";
+  amount.required = true;
+  amount.placeholder = "50";
+  amountLabel.append(amount);
+  const remove = action("Remove", () => { row.remove(); quote(); button("add-milestone").focus(); }, "text-button");
+  row.append(titleLabel, amountLabel, remove);
+  $("milestone-fields").append(row);
+  quote();
+  if (focus) title.focus();
+}
+
+function fundingIssue(job: Job): string | undefined {
+  if (!walletReady() || !feeAddress) return "The testnet Settings deployment, blueprint and fee address are required.";
+  if (job.status !== "in_progress") return "A freelancer needs to take this job first.";
+  if (config.devnet && demos && job.freelancerAddress && job.freelancerAddress !== demos.freelancerAddress) {
+    return "This job uses a discarded devnet wallet. Switch to Freelancer and update it to the current devnet wallet before funding.";
+  }
+  if (job.clientAddress && walletAddress !== job.clientAddress) return "Connect the client wallet used to post this job.";
+  if (!job.freelancerAddress) return "The freelancer must attach a testnet wallet before funding.";
+  if (job.milestones.some((m) => m.status === "approved" || m.status === "paid")) {
+    return "A job with simulated releases cannot be funded on-chain.";
+  }
+  if (job.milestones[0].unlockAt !== undefined && job.milestones[0].unlockAt <= Date.now()) {
+    return "The first monthly unlock date must still be in the future when you fund.";
+  }
+}
+
+async function confirmFunding(job: Job, script: string, saved: boolean) {
+  await waitForOutputs(job.fundingTxHash!, script, job.milestones.map((m) => m.utxoRef!));
+  const stored = updateJob({ ...job, fundedOnChain: true });
+  render();
+  reportSaved(`Escrow funded on ${chain} · ${job.fundingTxHash}`, saved && stored);
+}
+
+async function fundLatestJob(id: Job["id"]) {
+  const latest = loadJobs();
+  const job = latest.find((item) => item.id === id);
+  syncJobs(latest);
+  if (!job) throw new Error("This job is no longer available in browser storage.");
+  if (job.fundedOnChain) {
+    notice("This job is already funded on-chain in another tab.");
+    return;
+  }
+  if (job.fundingTxHash) {
+    if (job.chain !== chain) throw new Error(`This job belongs to ${job.chain}.`);
+    const script = contract().address(deserializeAddress(job.freelancerAddress!).stakeCredentialHash);
+    await confirmFunding(job, script, true);
+    return;
+  }
+  const issue = fundingIssue(job);
+  if (issue) throw new Error(issue);
+  const quote = escrowQuote(job.milestones.map((m) => m.amountAda));
+  if (!window.confirm(`Lock ${displayAda(quote.totalAda)} for this freelancer on ${chain}? You will pay ${displayAda(quote.totalWithFeeAda)} plus the network fee. Escrow has no refunds.`)) {
+    notice("");
+    return;
+  }
+  notice("Building the escrow deposit…");
+  const address = job.freelancerAddress!;
+  const grant = contract();
+  const built = await grant.create(address, job.milestones.map((m) => lovelace(m.amountAda)), feeAddress,
+    job.releaseMode === "monthly" ? job.milestones.map((m) => m.unlockAt!) : undefined);
+  const script = grant.address(deserializeAddress(address).stakeCredentialHash);
+  const milestones = job.milestones.map((milestone, index) => {
+    const output = built.outputs.find((item) => item.label === `tranche${index}`);
+    if (!output) throw new Error("The escrow outputs could not be identified.");
+    return { ...milestone, utxoRef: `${built.txHash}#${output.outputIndex}` };
+  });
+  await send(built);
+  const pending: Job = { ...job, clientAddress: walletAddress, chain, fundingTxHash: built.txHash, milestones };
+  const saved = updateJob(pending);
+  render();
+  await confirmFunding(pending, script, saved);
+}
+
+function fundJob(job: Job) {
+  void run("Checking escrow status…", async () => {
+    if (role !== "client") throw new Error("Only the client can fund a job.");
+    if (!navigator.locks) return fundLatestJob(job.id);
+    await navigator.locks.request(`grantflow.fund.${job.id}`, () => fundLatestJob(job.id));
+  });
+}
+
+function jobWalletIssue(job: Job, as: Role) {
+  if (!hasChainTx(job)) return undefined;
+  if (chain !== job.chain) return `This job belongs to ${job.chain}.`;
+  if (!job.fundedOnChain) return "Check the funding transaction before releasing escrow.";
+  if (!walletReady()) return `Connect the ${as} wallet to release on-chain escrow.`;
+  if (walletAddress !== (as === "client" ? job.clientAddress : job.freelancerAddress)) {
+    return `Switch to the ${as}’s wallet to release this tranche.`;
+  }
+}
+
+function changeMilestone(job: Job, milestone: Milestone, change: "approve" | "withdraw") {
+  void run(change === "approve" ? "Approving milestone…" : "Withdrawing ADA…", async () => {
+    const as = change === "approve" ? "client" : "freelancer";
+    if (role !== as) throw new Error(`Switch to the ${as} role first.`);
+    const issue = jobWalletIssue(job, as);
+    if (issue) throw new Error(issue);
+    if (change === "approve" && (job.releaseMode !== "milestone" || milestone.status !== "submitted")) {
+      throw new Error("Submit a deliverable before approving it.");
+    }
+    if (change === "withdraw" && !canWithdraw(job, milestone, Date.now())) throw new Error("This milestone is not ready to withdraw.");
+    let tx: { txHash: string; utxoRef?: string } | undefined;
+    if (job.fundedOnChain) {
+      if (!milestone.utxoRef) throw new Error("This milestone has no on-chain output reference.");
+      const prior = await contract().load(parseRef(milestone.utxoRef));
+      const result = await release(prior, change);
+      tx = { txHash: result.txHash, utxoRef: change === "approve" ? ref(result.utxo) : milestone.utxoRef };
+      if (current && ref(current) === ref(prior)) clearTranche();
+    }
+    const saved = updateJob(change === "approve" ? approveMilestone(job, milestone.id, now(), tx)
+      : markMilestonePaid(job, milestone.id, now(), tx));
+    render();
+    $("project-title").focus();
+    reportSaved(change === "approve" ? "Milestone approved. The freelancer can withdraw the payment."
+      : `${displayAda(milestone.amountAda)} ${job.fundedOnChain ? "withdrawn" : "marked paid in the demo"}.`, saved);
+  });
+}
+
+function submissionForm(job: Job, milestone: Milestone) {
+  const form = node("form", "submission");
+  const link = node("input");
+  link.type = "url";
+  link.required = true;
+  link.maxLength = 2000;
+  link.placeholder = "https://…";
+  const linkLabel = node("label", "", "Deliverable link");
+  linkLabel.append(link);
+  const note = node("textarea");
+  note.rows = 2;
+  note.maxLength = 2000;
+  note.placeholder = "What should the client review?";
+  const noteLabel = node("label", "", "Note (optional)");
+  noteLabel.append(note);
+  const submit = node("button", "", "Submit deliverable");
+  submit.type = "submit";
+  submit.dataset.operation = "";
+  form.append(linkLabel, noteLabel, submit);
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void run("Submitting deliverable…", () => {
+      if (role !== "freelancer") throw new Error("Switch to the Freelancer role to submit work.");
+      const saved = updateJob(submitMilestone(job, milestone.id, link.value, note.value, now()));
+      render();
+      $("project-title").focus();
+      reportSaved("Deliverable submitted. Switch to Client to review it.", saved);
+    });
+  };
+  return form;
+}
+
+function timelineItem(job: Job, milestone: Milestone, index: number) {
+  const item = node("li", "timeline-item");
+  const card = node("article", "card milestone");
+  const heading = node("div", "section-header");
+  const title = node("div");
+  title.append(node("p", "eyebrow", `${job.releaseMode === "monthly" ? "Month" : "Milestone"} ${index + 1}`),
+    node("h3", "", milestone.title));
+  const labels = node("div", "milestone-labels");
+  labels.append(statusPill(milestone.status, milestoneLabels[milestone.status]), node("strong", "", displayAda(milestone.amountAda)));
+  heading.append(title, labels);
+  card.append(heading);
+  if (milestone.unlockAt !== undefined) {
+    card.append(node("p", "hint", `Unlock date: ${calendarDate(milestone.unlockAt)} UTC · No client approval needed`));
+  }
+  const when = milestone.paidAt ?? milestone.approvedAt ?? milestone.submittedAt;
+  if (when && Number.isFinite(Date.parse(when))) {
+    card.append(node("p", "hint", `${milestoneLabels[milestone.status]} ${calendarDate(when)}`));
+  }
+  const link = milestone.deliverableUrl && deliverableLink(milestone.deliverableUrl);
+  if (link) {
+    const review = node("div", "deliverable");
+    const anchor = node("a", "", "Open deliverable ↗");
+    anchor.href = link;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.setAttribute("aria-label", `Open deliverable for ${milestone.title} in a new tab`);
+    review.append(anchor);
+    if (milestone.deliverableNote) review.append(node("p", "", milestone.deliverableNote));
+    card.append(review);
+  }
+  if (job.status === "in_progress") {
+    if (role === "freelancer" && milestone.status === "pending") card.append(submissionForm(job, milestone));
+    const issue = jobWalletIssue(job, role);
+    if (role === "client" && milestone.status === "submitted" && job.releaseMode === "milestone") {
+      card.append(action("Approve milestone", () => changeMilestone(job, milestone, "approve"), "", !issue));
+      if (issue) card.append(node("p", "hint", issue));
+    }
+    if (role === "freelancer" && (milestone.status === "approved" || (milestone.unlockAt !== undefined && milestone.status !== "paid"))) {
+      const withdraw = action("Withdraw ADA", () => changeMilestone(job, milestone, "withdraw"), "", !issue);
+      if (milestone.unlockAt !== undefined) withdraw.dataset.unlock = String(milestone.unlockAt);
+      card.append(withdraw);
+      if (issue) card.append(node("p", "hint", issue));
+    }
+  }
+  if (milestone.utxoRef && milestone.status !== "paid") {
+    const inspect = action("Inspect on-chain output", () => {
+      $<HTMLDetailsElement>("technical").open = true;
+      field("reference").value = milestone.utxoRef!;
+      field("reference").focus();
+      if (walletReady()) $<HTMLFormElement>("open").requestSubmit();
+    }, "text-button inspect");
+    card.append(inspect);
+  }
+  if (milestone.txHash) card.append(node("p", "mono", `Release transaction: ${milestone.txHash}`));
+  item.append(card);
+  return item;
+}
+
+function stakingPanel(job: Job) {
+  const panel = node("aside", "staking");
+  panel.append(node("h3", "", "Freelancer staking"),
+    node("p", "", "The freelancer controls the stake key. Once delegated, locked ADA contributes to their stake and any rewards go to their wallet."));
+  if (!job.fundedOnChain) {
+    panel.append(node("p", "hint", hasChainTx(job) ? "Awaiting escrow confirmation." : "Staking and payouts are simulated in this workspace until it is funded on-chain."));
+  } else if (job.chain !== chain) {
+    panel.append(node("p", "hint", `Live staking data is available on ${job.chain}.`));
+  } else if (job.freelancerAddress) {
+    const reward = resolveRewardAddress(job.freelancerAddress);
+    const status = node("p", "hint", "Looking up live delegation…");
+    panel.append(node("p", "mono", reward), status);
+    void delegation(deserializeAddress(job.freelancerAddress).stakeCredentialHash, reward)
+      .then((message) => { status.textContent = message; });
+  }
+  return panel;
+}
+
+function renderWorkspace() {
+  const job = selectedJob();
+  if (!job) return;
+  const header = node("section", "card project-header");
+  const labels = node("div", "job-labels");
+  labels.append(node("span", "eyebrow", job.category), statusPill(job.status, jobLabels[job.status]));
+  const title = node("h2", "", job.title);
+  title.id = "project-title";
+  title.tabIndex = -1;
+  header.append(labels, title, node("p", "byline", `Client: ${job.clientName} · Freelancer: ${job.freelancerName ?? "Not assigned"}`),
+    node("p", "project-description", job.description),
+    node("p", "hint", job.releaseMode === "monthly" ? "Monthly vesting" : "Client-approved milestones"));
+  if (job.status === "open" && role === "freelancer") header.append(action("Take job", () => takeJob(job)));
+  const replaceDemoWallet = config.devnet && demos?.freelancerAddress === walletAddress &&
+    !!job.freelancerAddress && job.freelancerAddress !== walletAddress;
+  if (job.status === "in_progress" && role === "freelancer" && walletAddress &&
+      (!job.freelancerAddress || replaceDemoWallet) && !hasChainTx(job)) {
+    header.append(action(replaceDemoWallet ? "Update freelancer wallet" : "Attach freelancer wallet", () => void run("Attaching wallet…", () => {
+      const saved = updateJob({ ...job, freelancerAddress: walletAddress });
+      render();
+      $("project-title").focus();
+      reportSaved("Freelancer wallet attached. The client can now fund escrow.", saved);
+    }), "quiet"));
+  }
+  if (role === "client" && wallet && !job.fundedOnChain) {
+    const issue = job.fundingTxHash
+      ? job.chain !== chain ? `This job belongs to ${job.chain}.` : !walletReady() ? "Connect to the configured testnet to check funding." : undefined
+      : fundingIssue(job);
+    header.append(action(job.fundingTxHash ? "Check funding transaction" : "Fund escrow on-chain", () => fundJob(job), "", !issue));
+    if (issue) header.append(node("p", "hint", issue));
+  }
+  const escrow = node("section", "card escrow");
+  const escrowHeading = node("div", "section-header");
+  const badge = job.fundedOnChain ? `On-chain · ${job.chain}` : job.fundingTxHash ? "Funding pending" : "Demo · No ADA locked on-chain";
+  escrowHeading.append(node("h3", "", "Escrow & staking"), node("span", "pill escrow-mode", badge));
+  const values = jobSummary(job);
+  const list = node("dl", "metrics");
+  metrics(list, [["Total", values.totalAda], ["In escrow", values.inEscrowAda], ["Approved", values.approvedAda], ["Paid", values.paidAda]]);
+  escrow.append(escrowHeading, list, progress(job), stakingPanel(job));
+  if (job.fundingTxHash) escrow.append(node("p", "mono", `Funding transaction: ${job.fundingTxHash}`));
+  const timeline = node("section", "project-timeline");
+  timeline.append(node("p", "eyebrow", "WORK & PAYMENTS"), node("h3", "timeline-title", "Milestone timeline"));
+  if (job.status === "open") timeline.append(node("p", "hint", "This job is open. The freelancer can submit work after taking it."));
+  const entries = node("ol", "timeline");
+  entries.append(...job.milestones.map((milestone, index) => timelineItem(job, milestone, index)));
+  timeline.append(entries);
+  $("project").replaceChildren(header, escrow, timeline);
+}
+
+function render() {
+  for (const section of ["board", "posting", "workspace"] as const) $(section).hidden = section !== view;
+  if (view === "board") renderBoard();
+  if (view === "workspace") renderWorkspace();
+  controls();
+}
+
+function disconnected() {
+  text("wallet-status", "Not connected");
+  text("wallet-info", config.devnet
+    ? config.faucet ? "Start two disposable test wallets using the local faucet. Reloading loses these wallets." : "Start the local devnet with its standard just recipe to enable the faucet."
+    : "Use a funded Cardano preprod wallet with Plutus collateral. A wallet is not required for the interactive demo.");
+}
+
+button("setup").onclick = () => void run("Preparing local devnet wallets…", async () => { await setup(); render(); });
+for (const candidate of ["client", "freelancer"] as const) {
+  button(candidate).onclick = () => {
+    if (role === candidate) return;
+    void run("Switching roles…", async () => {
+      if (demos && wallet) await selectWallet(demos[candidate], `Demo ${candidate}`);
+      role = candidate;
+      try { localStorage.setItem(roleKey, role); } catch { /* storage unavailable */ }
+      if (view === "posting" && role === "freelancer") navigate("board");
+      else render();
+      notice(role === "client" ? "Viewing as Client." : "Viewing as Freelancer.");
+    });
+  };
+}
+button("connect").onclick = () => void run("Requesting wallet access…", async () => {
+  const id = field("wallets").value;
+  if (!id) throw new Error("Select a CIP-30 wallet. If none is listed, install a preprod wallet and reload.");
+  const next = await BrowserWallet.enable(id);
+  if (await walletRead("getNetworkId", () => next.getNetworkId()) !== 0) throw new Error("Switch your wallet to Cardano preprod first.");
+  await selectWallet(next, id);
+  render();
+  notice(walletReady() ? "Wallet connected. Check that it is set to preprod, not preview."
+    : "Wallet connected. Configure Settings and build the grant blueprint to transact.", !walletReady());
+});
+button("disconnect").onclick = () => void run("Disconnecting wallet…", () => {
+  wallet = undefined;
+  walletAddress = "";
+  clearTranche();
+  disconnected();
+  render();
+  notice("Wallet disconnected. You can still use the interactive demo.");
+});
+button("reset").onclick = () => void run("Resetting demo…", () => {
+  const retained = jobs.filter(hasChainTx);
+  const saved = storeJobs([...retained, ...resetDemoJobs().filter((job) => !retained.some((item) => item.id === job.id))]);
+  filter = "all";
+  navigate("board");
+  reportSaved("Demo jobs reset. On-chain jobs were kept.", saved);
+});
+document.querySelectorAll<HTMLButtonElement>("[data-filter]").forEach((item) => {
+  item.onclick = () => { filter = item.dataset.filter as typeof filter; render(); };
+});
+button("post").onclick = () => navigate("posting");
+button("back").onclick = button("cancel-post").onclick = () => navigate("board");
+button("add-milestone").onclick = () => milestoneField(true);
+$<HTMLFormElement>("create").oninput = quote;
+$<HTMLFormElement>("create").onsubmit = (event) => {
+  event.preventDefault();
+  void run("Posting job…", () => {
+    if (role !== "client") throw new Error("Switch to the Client role to post a job.");
+    const milestones = Array.from($("milestone-fields").children, (row) => ({
+      title: row.querySelector<HTMLInputElement>(".milestone-title")!.value,
+      amountAda: row.querySelector<HTMLInputElement>(".amount")!.valueAsNumber,
+    }));
+    const beneficiary = field("beneficiary").value.trim();
+    if (beneficiary) {
+      try {
+        const parsed = deserializeAddress(beneficiary);
+        if (!beneficiary.startsWith("addr_test1") || !parsed.pubKeyHash || !parsed.stakeCredentialHash) throw new Error();
+      } catch {
+        throw new Error("Enter a testnet freelancer base address with payment and stake keys, or leave it blank.");
+      }
+    }
+    const job = createJob({
+      id: crypto.randomUUID(), title: field("job-title").value, description: field("description").value,
+      category: field("category").value, clientName: "You (Client)", clientAddress: walletAddress || undefined,
+      freelancerAddress: beneficiary || undefined, releaseMode: field("mode").value as ReleaseMode,
+      firstUnlockDate: field("first-date").value, createdAt: now(), milestones,
+    });
+    const saved = storeJobs([job, ...jobs]);
+    $<HTMLFormElement>("create").reset();
+    $("milestone-fields").replaceChildren();
+    milestoneField();
+    filter = "all";
+    navigate("workspace", job.id);
+    reportSaved("Job posted. Switch to Freelancer to take it.", saved);
+  });
+};
+
 text("network", config.devnet ? "LOCAL DEVNET" : "CARDANO PREPROD");
-text("wallet-info", config.devnet ? "Create throwaway test wallets using the local faucet." : "Use a funded preprod wallet with Plutus collateral.");
+disconnected();
 if (!config.devnet) {
   for (const installed of BrowserWallet.getInstalledWallets()) {
     const option = document.createElement("option");
@@ -295,9 +786,12 @@ if (!config.devnet) {
     option.textContent = installed.name;
     $("wallets").append(option);
   }
-  if (!deployment || !feeAddress) notice("Configure the preprod Settings deployment and fee address before funding.", true);
-} else if (!config.faucet) notice("Local faucet not configured. Start the devnet with its standard just recipe.", true);
-field("amounts").oninput = field("mode").onchange = quote;
-quote();
-controls();
+}
+milestoneField();
+render();
+window.addEventListener("storage", (event) => {
+  if ((event.key === jobsKey || event.key === null) && event.storageArea === window.localStorage) {
+    syncJobs(loadJobs());
+  }
+});
 setInterval(controls, 10_000);
