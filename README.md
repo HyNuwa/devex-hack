@@ -34,8 +34,8 @@ Stop the local devnet with `just -f devnet/Justfile clean`, which clears its
 connection details. Copy [`off-chain/.env.example`](off-chain/.env.example)
 to `off-chain/.env.local` and provide a preprod fee address. The CLI and
 frontend use Koios without an API key. To use an externally supplied Koios
-token, set `KOIOS_API_TOKEN` in `.env.local`; the frontend server keeps it out
-of the browser.
+token with the CLI or `just frontend`, set `KOIOS_API_TOKEN` in `.env.local`.
+The local frontend proxy keeps it out of the browser.
 
 The frontend expects a deployed contracts-library Settings instance. Its
 operator sets `CARDANO_NETWORK=preprod` and a funded test-only `MNEMONIC`
@@ -94,6 +94,43 @@ Use the freelancer's preprod base address, and share each `txhash#index`
 out of band. Both wallets need pure-ADA collateral for Plutus actions.
 The freelancer can delegate and withdraw rewards in their wallet; the app
 shows the chain's reported stake account, pool and withdrawable rewards.
+
+### Hosted frontend
+
+Vercel URL: **https://grantflow-omega-beige.vercel.app/**.
+
+Build locally from the repository root with Aiken v1.1.24 and Node.js 22+:
+
+```bash
+just build-on-chain
+(
+  cd off-chain
+  npm ci
+  npm run bundle-blueprint
+  INDEXER_URL='' GRANT_BASE_PATH=/ GRANT_SETTINGS_FILE="$PWD/preprod-settings.json" \
+    GRANT_FEE_ADDRESS=addr_test1qrk7hspju546r8p5zyfq6fdp3xhl5fhyrv49mtz37qyuldssjur0g8cjl2zzksywf8gt33566xekhs0ymh9mx88avejsuhfey5 \
+    npm exec -- vite build frontend --config frontend/vite.config.ts
+)
+```
+
+This uses the [public preprod Settings parameters](off-chain/preprod-settings.json)
+and the opening fee recipient from the 5 and 7 ADA funding transaction above.
+Use another preprod fee address if needed. `GRANT_BASE_PATH` defaults to `/`.
+
+With the Vercel CLI authenticated to the `nuwas-projects` scope, upload
+only the deployment configuration and compiled files from a fresh
+directory outside the Git checkout:
+
+```bash
+deploy_dir="$(mktemp -d "$HOME/grantflow-vercel.XXXXXX")"
+cp vercel.json "$deploy_dir/"
+cp -R off-chain/frontend/dist "$deploy_dir/"
+(cd "$deploy_dir" && npx vercel deploy --prod --yes --name grantflow --scope nuwas-projects)
+```
+
+Vercel serves the compiled `dist` without installing dependencies or running
+Aiken. Its rewrite sends same-origin `/grant-preprod` requests to Koios
+preprod without an API token. No Koios token is bundled into the site.
 
 ## Build and test
 

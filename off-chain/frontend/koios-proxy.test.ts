@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -25,4 +26,22 @@ it.each(["", "example-token"])("keeps Koios authorization in the proxy (%j)", as
   } else {
     expect(request.removeHeader).toHaveBeenCalledWith("Authorization");
   }
+});
+
+it("uses the same Koios path in Vite and Vercel without exposing the token", async () => {
+  vi.resetModules();
+  vi.stubEnv("INDEXER_URL", "");
+  vi.stubEnv("KOIOS_API_TOKEN", "server-only");
+  vi.stubEnv("GRANT_BASE_PATH", "/devex-hack/");
+  const { default: config } = await import("./vite.config.js");
+  const { preprodUrl } = JSON.parse(config.define!.__GRANT_CONFIG__);
+  const vercel = JSON.parse(readFileSync(new URL("../../vercel.json", import.meta.url), "utf8"));
+  expect(config.base).toBe("/devex-hack/");
+  expect(preprodUrl).toBe("/grant-preprod");
+  expect(config.server?.proxy?.[preprodUrl]).toBeDefined();
+  expect(vercel.rewrites).toContainEqual({
+    source: `${preprodUrl}/:path*`,
+    destination: "https://preprod.koios.rest/api/v1/:path*",
+  });
+  expect(JSON.stringify(config.define)).not.toContain("server-only");
 });
