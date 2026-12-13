@@ -6,6 +6,12 @@ output index; approval produces a new reference. For a monthly grant, the
 creation UI schedules each tranche at the same UTC date of successive months
 (clamped to the last day for shorter months).
 
+Posting a job, claiming it, and attaching deliverables are off-chain
+workspace actions saved in the current browser. They do not move ADA and
+are not validator inputs. The interactive demo simulates payouts. Once a
+job has on-chain funding, the workspace advances approvals and payments
+only after a transaction confirms; monthly tranches still unlock by date.
+
 The script payment credential is parameterized by the contracts-library
 Settings NFT. The stake credential is the freelancer's wallet stake key, so
 the freelancer can register and delegate it and withdraw rewards through

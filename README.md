@@ -10,6 +10,16 @@ can choose the pool and keep any staking rewards.
 [cardano-init](https://github.com/input-output-hk/cardano-init) scaffold.
 See the [protocol specification](spec/grant.md) and [profitability pitch](docs/pitch.pdf).
 
+## Try the interactive demo
+
+Open [Grantflow](https://grantflow-omega-beige.vercel.app/) without a wallet.
+As **Client**, post a job or open the governance dashboard's submitted
+milestone. Switch to **Freelancer** to take an open job, submit a deliverable
+link, or withdraw an approved payment. Switch back to **Client** to review
+and approve submissions. The workspace shows milestones through payment.
+Jobs and deliverables are stored in this browser, not shared across devices;
+demo payments are simulated.
+
 ## Try it locally
 
 Install Node.js 22+, [just](https://just.systems), Aiken v1.1.24 and
@@ -17,11 +27,13 @@ Install Node.js 22+, [just](https://just.systems), Aiken v1.1.24 and
 
 1. `just -f devnet/Justfile dev` — leave this running until Yaci Store has synced.
 2. `just frontend` — open **http://127.0.0.1:5173** and click **Start devnet demo**.
-3. **Fund grant** as the client. Approve a milestone and copy its new output
-   reference. Choose **Use freelancer** and **Withdraw ADA**. Before
-   withdrawal, use **Delegate to devnet pool** to see the on-chain stake
-   account and delegation. Test funds and wallets are disposable; reloading
-   the page loses the demo wallets.
+3. Switch to **Freelancer** and take an open job. Switch to **Client** and
+   choose **Fund escrow on-chain** in its workspace. As **Freelancer**, submit
+   a deliverable, then approve it as **Client** and withdraw as
+   **Freelancer**. To delegate before withdrawal, select **Inspect on-chain
+   output** on a milestone, then **Delegate to devnet pool** in the technical
+   details. Test funds and wallets are disposable; reloading the page loses
+   the demo wallets.
 
 To try monthly vesting instead, choose **Monthly vesting**, set the first
 unlock date, and enter the amount for each month. Approval is not needed for
