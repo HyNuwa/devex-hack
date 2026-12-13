@@ -40,7 +40,7 @@ let network: NetworkInput = "preprod";
 let deployment = config.deployment;
 let feeAddress = config.feeAddress;
 let wallet: TxWallet | undefined;
-let demos: { client: MeshWallet; freelancer: MeshWallet } | undefined;
+let demos: { client: MeshWallet; freelancer: MeshWallet; freelancerAddress: string } | undefined;
 let walletAddress = "";
 let current: UTxO | undefined;
 let busy = false;
@@ -182,7 +182,7 @@ async function setup() {
   await confirm(launch.built, clientAddress);
   deployment = launch.deployment;
   feeAddress = await feeWallet.getChangeAddress();
-  demos = { client, freelancer };
+  demos = { client, freelancer, freelancerAddress: recipientAddress };
   await selectWallet(demos[role], `Demo ${role}`);
   notice("Devnet ready. Take a job as freelancer to attach the test wallet, then fund it as client.");
 }
@@ -413,6 +413,9 @@ function milestoneField(focus = false) {
 function fundingIssue(job: Job): string | undefined {
   if (!walletReady() || !feeAddress) return "The testnet Settings deployment, blueprint and fee address are required.";
   if (job.status !== "in_progress") return "A freelancer needs to take this job first.";
+  if (config.devnet && demos && job.freelancerAddress && job.freelancerAddress !== demos.freelancerAddress) {
+    return "This job uses a discarded devnet wallet. Switch to Freelancer and update it to the current devnet wallet before funding.";
+  }
   if (job.clientAddress && walletAddress !== job.clientAddress) return "Connect the client wallet used to post this job.";
   if (!job.freelancerAddress) return "The freelancer must attach a testnet wallet before funding.";
   if (job.milestones.some((m) => m.status === "approved" || m.status === "paid")) {
@@ -620,8 +623,11 @@ function renderWorkspace() {
     node("p", "project-description", job.description),
     node("p", "hint", job.releaseMode === "monthly" ? "Monthly vesting" : "Client-approved milestones"));
   if (job.status === "open" && role === "freelancer") header.append(action("Take job", () => takeJob(job)));
-  if (job.status === "in_progress" && role === "freelancer" && walletAddress && !job.freelancerAddress && !hasChainTx(job)) {
-    header.append(action("Attach freelancer wallet", () => void run("Attaching wallet…", () => {
+  const replaceDemoWallet = config.devnet && demos?.freelancerAddress === walletAddress &&
+    !!job.freelancerAddress && job.freelancerAddress !== walletAddress;
+  if (job.status === "in_progress" && role === "freelancer" && walletAddress &&
+      (!job.freelancerAddress || replaceDemoWallet) && !hasChainTx(job)) {
+    header.append(action(replaceDemoWallet ? "Update freelancer wallet" : "Attach freelancer wallet", () => void run("Attaching wallet…", () => {
       const saved = updateJob({ ...job, freelancerAddress: walletAddress });
       render();
       $("project-title").focus();
