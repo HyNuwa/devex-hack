@@ -1,0 +1,60 @@
+name: Deploy Grantflow to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aiken-lang/setup-aiken@v1.0.4
+        with:
+          version: v1.1.24
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: off-chain/package-lock.json
+      - name: Build on-chain blueprint
+        working-directory: on-chain
+        run: |
+          aiken build
+          cp plutus.json ../blueprint/plutus.json
+      - name: Build static frontend
+        working-directory: off-chain
+        env:
+          INDEXER_URL: ''
+          GRANT_BASE_PATH: /devex-hack/
+          GRANT_KOIOS_URL: ${{ vars.GRANT_KOIOS_URL }}
+          GRANT_SETTINGS_FILE: ${{ github.workspace }}/off-chain/preprod-settings.json
+          GRANT_FEE_ADDRESS: ${{ vars.GRANT_FEE_ADDRESS || 'addr_test1qrk7hspju546r8p5zyfq6fdp3xhl5fhyrv49mtz37qyuldssjur0g8cjl2zzksywf8gt33566xekhs0ymh9mx88avejsuhfey5' }}
+        run: |
+          npm ci
+          npm run bundle-blueprint
+          npm exec -- vite build frontend --config frontend/vite.config.ts
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: off-chain/frontend/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

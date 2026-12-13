@@ -34,8 +34,8 @@ Stop the local devnet with `just -f devnet/Justfile clean`, which clears its
 connection details. Copy [`off-chain/.env.example`](off-chain/.env.example)
 to `off-chain/.env.local` and provide a preprod fee address. The CLI and
 frontend use Koios without an API key. To use an externally supplied Koios
-token, set `KOIOS_API_TOKEN` in `.env.local`; the frontend server keeps it out
-of the browser.
+token with the CLI or `just frontend`, set `KOIOS_API_TOKEN` in `.env.local`.
+The local frontend proxy keeps it out of the browser.
 
 The frontend expects a deployed contracts-library Settings instance. Its
 operator sets `CARDANO_NETWORK=preprod` and a funded test-only `MNEMONIC`
@@ -94,6 +94,24 @@ Use the freelancer's preprod base address, and share each `txhash#index`
 out of band. Both wallets need pure-ADA collateral for Plutus actions.
 The freelancer can delegate and withdraw rewards in their wallet; the app
 shows the chain's reported stake account, pool and withdrawable rewards.
+
+### Hosted frontend
+
+GitHub Pages URL (after deployment): **https://hynuwa.github.io/devex-hack/**.
+Select **GitHub Actions** under **Settings → Pages → Source**. The
+`Deploy Grantflow to GitHub Pages` workflow runs on pushes to `main` or
+manual dispatch. It builds the Aiken blueprint, uses the
+[public preprod Settings parameters](off-chain/preprod-settings.json) and
+sets the Vite base to `/devex-hack/`. Set the repository variable
+`GRANT_FEE_ADDRESS` to override the fee recipient; without it, Pages uses
+the recipient of the opening fee in the 5 and 7 ADA funding transaction above.
+
+Static builds call Koios directly without a token. The endpoint must allow
+cross-origin requests from the host on the actual API responses, not just
+on preflight. If public Koios does not allow the Pages origin, set
+`GRANT_KOIOS_URL` as a repository variable to a CORS-enabled preprod Koios
+endpoint before deploying. For other static builds, `GRANT_BASE_PATH`
+overrides the asset base (default `/`). No Koios token is bundled into the site.
 
 ## Build and test
 

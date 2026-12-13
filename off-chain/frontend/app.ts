@@ -1,21 +1,22 @@
 import {
   BrowserWallet, certificate, customNetwork, deserializeAddress,
-  KoiosProvider, MeshWallet, resolveRewardAddress, TxBuilder, YaciProvider,
+  MeshWallet, resolveRewardAddress, TxBuilder, YaciProvider,
   type BuiltTx, type NetworkInput, type TxWallet, type UTxO,
 } from "@meshsdk/core";
 import { GrantContract, monthlyUnlocks, protocolFee, readTranche, trancheAmount } from "../src/contract.js";
 import { launchSettings, settingsRefFor, type SettingsDeployment } from "../src/settings.js";
 import { sequentialWallet, walletRead } from "./browser-wallet.js";
 import { devnetPool, devnetRewardAccount } from "./devnet-stake.js";
+import { preprodProvider } from "./preprod-provider.js";
 
 declare const __GRANT_CONFIG__: {
   devnet: boolean; faucet: boolean; pools: boolean;
-  feeAddress: string; deployment: SettingsDeployment | null;
+  feeAddress: string; deployment: SettingsDeployment | null; preprodUrl: string;
 };
 const config = __GRANT_CONFIG__;
 const provider = config.devnet
   ? new YaciProvider(location.origin + "/grant-indexer/", config.faucet ? location.origin + "/grant-admin" : undefined)
-  : new KoiosProvider(location.origin + "/grant-preprod");
+  : preprodProvider(config.preprodUrl, location.origin);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const field = (id: string) => $<HTMLInputElement>(id);
 const button = (id: string) => $<HTMLButtonElement>(id);
