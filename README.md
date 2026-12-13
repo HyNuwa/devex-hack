@@ -97,7 +97,7 @@ shows the chain's reported stake account, pool and withdrawable rewards.
 
 ### Hosted frontend
 
-Vercel URL: **TBD**.
+Vercel URL: **https://grantflow-omega-beige.vercel.app/**.
 
 Build locally from the repository root with Aiken v1.1.24 and Node.js 22+:
 
@@ -117,15 +117,15 @@ This uses the [public preprod Settings parameters](off-chain/preprod-settings.js
 and the opening fee recipient from the 5 and 7 ADA funding transaction above.
 Use another preprod fee address if needed. `GRANT_BASE_PATH` defaults to `/`.
 
-With the Vercel CLI authenticated, upload only the deployment configuration
-and compiled files from a fresh directory outside the Git checkout:
+With the Vercel CLI authenticated to the `nuwas-projects` scope, upload
+only the deployment configuration and compiled files from a fresh
+directory outside the Git checkout:
 
 ```bash
 deploy_dir="$(mktemp -d "$HOME/grantflow-vercel.XXXXXX")"
-mkdir -p "$deploy_dir/off-chain/frontend"
 cp vercel.json "$deploy_dir/"
-cp -R off-chain/frontend/dist "$deploy_dir/off-chain/frontend/"
-(cd "$deploy_dir" && vercel deploy --prod)
+cp -R off-chain/frontend/dist "$deploy_dir/"
+(cd "$deploy_dir" && npx vercel deploy --prod --yes --name grantflow --scope nuwas-projects)
 ```
 
 Vercel serves the compiled `dist` without installing dependencies or running
