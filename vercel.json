@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": "off-chain/frontend/dist",
+  "rewrites": [
+    {
+      "source": "/grant-preprod/:path*",
+      "destination": "https://preprod.koios.rest/api/v1/:path*"
+    }
+  ]
+}

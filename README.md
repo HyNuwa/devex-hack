@@ -97,21 +97,40 @@ shows the chain's reported stake account, pool and withdrawable rewards.
 
 ### Hosted frontend
 
-GitHub Pages URL (after deployment): **https://hynuwa.github.io/devex-hack/**.
-Select **GitHub Actions** under **Settings → Pages → Source**. The
-`Deploy Grantflow to GitHub Pages` workflow runs on pushes to `main` or
-manual dispatch. It builds the Aiken blueprint, uses the
-[public preprod Settings parameters](off-chain/preprod-settings.json) and
-sets the Vite base to `/devex-hack/`. Set the repository variable
-`GRANT_FEE_ADDRESS` to override the fee recipient; without it, Pages uses
-the recipient of the opening fee in the 5 and 7 ADA funding transaction above.
+Vercel URL: **TBD**.
 
-Static builds call Koios directly without a token. The endpoint must allow
-cross-origin requests from the host on the actual API responses, not just
-on preflight. If public Koios does not allow the Pages origin, set
-`GRANT_KOIOS_URL` as a repository variable to a CORS-enabled preprod Koios
-endpoint before deploying. For other static builds, `GRANT_BASE_PATH`
-overrides the asset base (default `/`). No Koios token is bundled into the site.
+Build locally from the repository root with Aiken v1.1.24 and Node.js 22+:
+
+```bash
+just build-on-chain
+(
+  cd off-chain
+  npm ci
+  npm run bundle-blueprint
+  INDEXER_URL='' GRANT_BASE_PATH=/ GRANT_SETTINGS_FILE="$PWD/preprod-settings.json" \
+    GRANT_FEE_ADDRESS=addr_test1qrk7hspju546r8p5zyfq6fdp3xhl5fhyrv49mtz37qyuldssjur0g8cjl2zzksywf8gt33566xekhs0ymh9mx88avejsuhfey5 \
+    npm exec -- vite build frontend --config frontend/vite.config.ts
+)
+```
+
+This uses the [public preprod Settings parameters](off-chain/preprod-settings.json)
+and the opening fee recipient from the 5 and 7 ADA funding transaction above.
+Use another preprod fee address if needed. `GRANT_BASE_PATH` defaults to `/`.
+
+With the Vercel CLI authenticated, upload only the deployment configuration
+and compiled files from a fresh directory outside the Git checkout:
+
+```bash
+deploy_dir="$(mktemp -d "$HOME/grantflow-vercel.XXXXXX")"
+mkdir -p "$deploy_dir/off-chain/frontend"
+cp vercel.json "$deploy_dir/"
+cp -R off-chain/frontend/dist "$deploy_dir/off-chain/frontend/"
+(cd "$deploy_dir" && vercel deploy --prod)
+```
+
+Vercel serves the compiled `dist` without installing dependencies or running
+Aiken. Its rewrite sends same-origin `/grant-preprod` requests to Koios
+preprod without an API token. No Koios token is bundled into the site.
 
 ## Build and test
 

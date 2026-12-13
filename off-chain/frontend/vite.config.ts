@@ -30,14 +30,13 @@ if (!indexer) {
   add(preprodProxyPath, koiosBaseUrl);
   proxy[preprodProxyPath].configure = (server) => {
     server.on("proxyReq", (request) => {
-      // Mesh's base URL constructor sends a placeholder Authorization header.
       if (koiosToken) request.setHeader("Authorization", `Bearer ${koiosToken}`);
       else request.removeHeader("Authorization");
     });
   };
 }
 
-export default defineConfig(({ command }) => ({
+export default defineConfig({
   base: process.env.GRANT_BASE_PATH?.trim() || "/",
   plugins: [nodePolyfills({ protocolImports: true })],
   build: { commonjsOptions: { strictRequires: true } },
@@ -47,11 +46,9 @@ export default defineConfig(({ command }) => ({
       devnet: Boolean(indexer),
       faucet: Boolean(indexer && admin),
       pools: Boolean(indexer && ogmios),
-      preprodUrl: command === "build"
-        ? process.env.GRANT_KOIOS_URL?.trim() || koiosBaseUrl
-        : preprodProxyPath,
+      preprodUrl: preprodProxyPath,
       feeAddress: process.env.GRANT_FEE_ADDRESS ?? "",
       deployment: !indexer && existsSync(deployment) ? JSON.parse(readFileSync(deployment, "utf8")) : null,
     }),
   },
-}));
+});
